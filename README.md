@@ -38,11 +38,10 @@ You need an Apple silicon Mac running macOS 13 or later and Apple's Command Line
 
 ```sh
 brew install --cask entwining/tap/maskey
-xattr -dr com.apple.quarantine /Applications/Maskey.app
 mk setup
 ```
 
-Maskey is signed ad hoc and is not notarized. The `xattr` command removes Gatekeeper's quarantine. You can also [install with a script or build from source](docs/install.md).
+Maskey is signed ad hoc and is not notarized. The cask removes Gatekeeper's quarantine from the app it installs. You can also [install with a script or build from source](docs/install.md).
 
 For coding agents, run `mk skill install` to install the [shipped skill](resources/skills/maskey/SKILL.md). Sandboxed commands that use the Maskey service need access to [its Unix socket](docs/security.md#sandboxed-agents).
 

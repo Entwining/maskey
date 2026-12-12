@@ -8,13 +8,7 @@ Maskey requires an Apple silicon Mac running macOS 13 or later. Apple's Command 
 brew install --cask entwining/tap/maskey
 ```
 
-This puts Maskey in `/Applications` and `mk` on your `PATH`. Maskey is signed ad hoc, without a Developer ID, and is not notarized, so Gatekeeper blocks the app Homebrew downloaded. Remove its quarantine attribute:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/Maskey.app
-```
-
-After a Homebrew upgrade, run the `xattr` command again for the newly installed app. To leave routine updates to Maskey, set `HOMEBREW_NO_UPGRADE_AUTO_UPDATES_CASKS=1` for `brew upgrade`.
+This puts Maskey in `/Applications` and `mk` on your `PATH`. Maskey is signed ad hoc, without a Developer ID, and is not notarized, so Gatekeeper would block the app Homebrew downloaded. The cask removes the app's quarantine attribute after each install and upgrade.
 
 ## Install script
 
@@ -45,7 +39,7 @@ For coding agents, `mk skill install` links the [shipped skill](../resources/ski
 
 Maskey can install signed updates, including over a source build, when it can write to its installation directory. With automatic checks enabled, it checks shortly after launch and normally once a day while running. Choose Maskey > Check for Updates… to check manually. When an update is available, the menu and sidebar open the update window. The new version runs after Maskey relaunches.
 
-An in-place update keeps entries in their stores and preserves the `mk` and skill links. If the running service rejects the new build, it exits and launchd restarts it. macOS can report a Launch Constraint Violation and delay that restart while `mk` waits. If the service is still unavailable, run `mk setup` in a normal terminal and check that the sandbox allows the [current socket](security.md#sandboxed-agents).
+An in-place update keeps entries in their stores and preserves the `mk` and skill links. `brew upgrade --cask maskey` replaces the app as well and leaves the Maskey service installed. If the running service rejects the new build, it exits and launchd restarts it. macOS can report a Launch Constraint Violation and delay that restart while `mk` waits. If the service is still unavailable, run `mk setup` in a normal terminal and check that the sandbox allows the [current socket](security.md#sandboxed-agents).
 
 ## Uninstall
 
@@ -53,4 +47,4 @@ Entries stay in their stores when you uninstall Maskey. If you want to [delete p
 
 Maskey removes this Mac's Bitwarden connections, tokens, and program access first. If it cannot read the store configuration or finish removing a store, it stops before removing anything else. Then it stops the Maskey service and removes its configuration, the activity record, the window's saved state, and the `mk` and skill links, and reports a result for each item, including failures. With `--json`, `items` holds those results and `bundle` gives the path to `Maskey.app`. Files a service may still write are kept.
 
-If cleanup fails, keep the app, resolve the reported failure and run uninstall again. The recovery hint gives the executable path if the `mk` link is already gone. After cleanup succeeds, move `Maskey.app` to the Trash or run `brew uninstall --cask maskey` for a Homebrew installation.
+If cleanup fails, keep the app, resolve the reported failure and run uninstall again. The recovery hint gives the executable path if the `mk` link is already gone. After cleanup succeeds, move `Maskey.app` to the Trash or run `brew uninstall --cask maskey` for a Homebrew installation. Homebrew itself removes the Maskey service only with `--zap`.
