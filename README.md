@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Maskey</h1>
 
-Maskey is a macOS app and command line (`mk`) that let scripts and coding agents use credentials without putting their values in prompts or project files. Keep entries in iCloud Keychain to sync them across Macs on the same Apple Account, or [connect a Bitwarden Secrets Manager project](docs/usage.md#stores) to share them across accounts.
+Maskey is a macOS app and command line (`mk`) that let scripts and coding agents use credentials without their values entering a prompt, a command line, or a file Git tracks. `mk run` lends a command its credentials for one run, and `mk env` reads and edits env files such as `.env.local` without showing a value. Keep entries in iCloud Keychain to sync them across Macs on the same Apple Account, or [connect a Bitwarden Secrets Manager project](docs/usage.md#stores) to share them across accounts.
 
 ## What it does
 
@@ -19,6 +19,10 @@ mk run github/GITHUB_TOKEN -- gh auth status
 ### Lend an SSH key
 
 For an [SSH Key entry](docs/usage.md#ssh-keys), the command gets a public key and an SSH agent. The private key stays in `mk`'s process. During the run, the command can request any signature with that key. The agent ends with the command.
+
+### Work with env files
+
+[`mk env`](docs/usage.md#env-files) lists an env file's keys, whether each is set, and the host a URL points at, and compares files or Git revisions key by key, without printing a value. `mk env set` writes one key from an entry, a generated secret, or another env file, into a file named `.env` or `.env.<suffix>` that Git ignores, after saving the previous file outside the project. For a program that loads its env files itself, `mk run --mask-env <file> -- <command>` masks their values in its output.
 
 ### Manage entries in a window
 

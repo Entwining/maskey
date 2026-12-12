@@ -27,10 +27,11 @@ func interactive(c Command, values [][]byte) bool {
 	}
 	// A terminal's output processing rewrites control bytes, such as a
 	// newline into CR LF, so a value with one would reach the redactor
-	// changed and show unmasked.
+	// changed and show unmasked. The notice names no kind of byte, which
+	// would describe an env file's value.
 	for _, v := range values {
 		if slices.ContainsFunc(v, func(b byte) bool { return b < 0x20 || b == 0x7f }) {
-			fmt.Fprintln(c.Stderr, "mk: a selected value contains a control character, so the command runs without a terminal of its own")
+			fmt.Fprintln(c.Stderr, "mk: the command runs without a terminal of its own, so that its output is masked as written")
 			return false
 		}
 	}

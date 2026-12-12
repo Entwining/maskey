@@ -58,7 +58,7 @@ func TestUsageErrors(t *testing.T) {
 		{[]string{"help", "bogus"}, "usage", "usage: mk help [<command> [<subcommand>]] or mk help exit-codes"},
 		{[]string{"exit-codes", "extra"}, "usage", "usage: mk help exit-codes"},
 		{[]string{"list", "a", "b"}, "usage", "usage: mk list [--store <name>] [--json] [<namespace>]"},
-		{[]string{"set"}, "usage", "usage: mk set [--store <name>] [--yes] [--json] <namespace>/<NAME>... or mk set --stdin [--store <name>] [--json] <namespace>/<NAME>"},
+		{[]string{"set"}, "usage", "usage: mk set [--store <name>] [--yes] [--json] <namespace>/<NAME>... or mk set --stdin [--store <name>] [--json] <namespace>/<NAME> or mk set --from <source> [--key <KEY>] [--store <name>] [--yes] [--json] <namespace>/<NAME>..."},
 		{[]string{"set", "--stdin", "app/A", "app/B"}, "usage", "usage: mk set --stdin [--store <name>] [--json] <namespace>/<NAME>"},
 		{[]string{"set", "--stdin", "app/A", "app/B", "app/A"}, "usage", "pass each entry once"},
 		{[]string{"set", "--stdin", "app", "TOKEN"}, "usage", "enter the value at the hidden prompt or pipe one value to mk set --stdin <namespace>/<NAME>"},

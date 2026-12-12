@@ -177,6 +177,10 @@ func TestDispatchRoutesByStore(t *testing.T) {
 			t.Errorf("mk's read of the store work for %s: %+v", via, r.Error)
 		}
 	}
+	// mk env reads an entry for a file, as mk run does for a command.
+	if r := call(request{Op: "read", Store: "work", Accounts: []string{"app/TOKEN"}, Via: "env"}); !r.OK || len(r.Values) != 1 {
+		t.Errorf("a read for mk env: %+v", r.Error)
+	}
 	if r := call(request{Op: "read", Store: "work", Accounts: []string{"app/TOKEN"}, Via: "export"}); r.Error == nil {
 		t.Error("a read for an unknown purpose was performed")
 	}

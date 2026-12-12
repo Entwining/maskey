@@ -39,7 +39,7 @@ type Record struct {
 	Store string `json:"store,omitempty"`
 	// Result is ok or the error kind the operation ended with.
 	Result string `json:"result"`
-	// Via is what a read was for: run, reveal, copy, or edit.
+	// Via is what a read was for: run, env, reveal, copy, or edit.
 	Via string `json:"via,omitempty"`
 	// Auth is how the owner approved a grant or revoke that succeeded:
 	// dialog or reused.

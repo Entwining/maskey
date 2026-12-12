@@ -160,13 +160,17 @@ See mk skill show for the agent workflow.`},
 	)
 	for _, cmd := range []*cobra.Command{runCommand(env), listCommand(env), setCommand(env), getCommand(env), renameCommand(env), deleteCommand(env), grantCommand(env), revokeCommand(env)} {
 		addStoreFlag(cmd, env)
-		cmd.PreRunE = func(cmd *cobra.Command, _ []string) error { return useStore(cmd, env) }
+		// mk run opens the store only for selectors.
+		if cmd.Name() != "run" {
+			cmd.PreRunE = func(cmd *cobra.Command, _ []string) error { return useStore(cmd, env) }
+		}
 		cmd.GroupID = "core"
 		root.AddCommand(cmd)
 	}
-	history := activityCommand(env)
-	history.GroupID = "core"
-	root.AddCommand(history)
+	for _, cmd := range []*cobra.Command{envCommand(env), activityCommand(env)} {
+		cmd.GroupID = "core"
+		root.AddCommand(cmd)
+	}
 	for _, cmd := range []*cobra.Command{storeCommand(env), doctorCommand(env), setupCommand(env), skillCommand(env), uninstallCommand(env)} {
 		cmd.GroupID = "setup"
 		root.AddCommand(cmd)

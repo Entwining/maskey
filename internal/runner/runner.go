@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"sync"
 	"syscall"
 	"time"
@@ -46,12 +47,14 @@ var (
 )
 
 // Command describes what to run. Each entry sets its name to its value,
-// which the command's output masks; Variables are NAME=value pairs set after
-// them, which it does not.
+// which the command's output masks; Masked are further values it masks
+// without setting them, and Variables are NAME=value pairs set after the
+// entries, which it does not mask.
 type Command struct {
 	Path      string
 	Args      []string
 	Entries   []store.Entry
+	Masked    [][]byte
 	Variables []string
 	Stdin     *os.File
 	Stdout    io.Writer
@@ -89,9 +92,9 @@ func (e *Error) Unwrap() error { return e.Err }
 // It returns ctx's error, without starting the command, if ctx ended first;
 // once the command runs, interruptions reach it as signals instead.
 func Run(ctx context.Context, c Command) (Exit, error) {
-	values := make([][]byte, len(c.Entries))
-	for i, entry := range c.Entries {
-		values[i] = entry.Value
+	values := slices.Clone(c.Masked)
+	for _, entry := range c.Entries {
+		values = append(values, entry.Value)
 	}
 	stdout, err := redact.NewWriter(c.Stdout, values)
 	if err != nil {

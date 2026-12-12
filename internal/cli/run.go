@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"golang.org/x/crypto/ssh/agent"
 
 	"github.com/Entwining/maskey/internal/activity"
+	"github.com/Entwining/maskey/internal/envfile"
 	"github.com/Entwining/maskey/internal/runner"
 	"github.com/Entwining/maskey/internal/sshagent"
 	"github.com/Entwining/maskey/internal/store"
@@ -21,8 +24,8 @@ import (
 
 func runCommand(env *Env) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:        "run [--store <name>] [--json] <selector>... -- <command> [<arg>...]",
-		SuggestFor: []string{"exec", "env"},
+		Use:        "run [--store <name>] [--mask-env <file>]... [--json] [<selector>...] -- <command> [<arg>...]",
+		SuggestFor: []string{"exec"},
 		Short:      "Run a command with selected credentials and mask its output",
 		Long: `Each selector gives the command one entry (github/GITHUB_TOKEN) or a
 whole namespace (github). Put mk flags before the first selector. The
@@ -54,11 +57,19 @@ Redirected stderr stays separate. Processes left behind lose that terminal
 when the command ends. Other invocations, and values containing control
 characters, use pipes for output.
 
+--mask-env masks the values of an env file that the command loads itself,
+without setting them; name each file it loads. It masks every way loaders
+read each value, and a URL's password, but leaves values shorter than 8
+bytes, and URLs that are only scheme://host:port, visible. With
+--mask-env, selectors are optional. mk reads the files once, before the
+command starts; a missing file stops it.
+
 mk returns the child's status or ends by the same signal. Its own failures
 use 125, 126, or 127. See mk help exit-codes.`,
 		Example: `  mk run github -- gh auth status
   mk run github/GITHUB_TOKEN -- gh pr list
-  mk run github work/GITHUB_TOKEN -- gh pr list`,
+  mk run github work/GITHUB_TOKEN -- gh pr list
+  mk run --mask-env .env.local -- npm test`,
 		DisableFlagsInUseLine: true,
 		Args:                  cobra.ArbitraryArgs,
 		ValidArgsFunction: func(cmd *cobra.Command, args []string, _ string) ([]cobra.Completion, cobra.ShellCompDirective) {
@@ -72,13 +83,26 @@ use 125, 126, or 127. See mk help exit-codes.`,
 			return completeNames(cmd, env, args, true)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			selectors, command, err := runOperands(cmd, args)
+			maskFiles, _ := cmd.Flags().GetStringArray("mask-env")
+			selectors, command, err := runOperands(cmd, args, len(maskFiles) > 0)
 			if err != nil {
 				return err
 			}
-			entries, err := env.store.Values(activity.WithVia(cmd.Context(), "run"), selectors)
+			if len(selectors) == 0 && cmd.Flags().Changed(storeFlag) {
+				return withHint(usageError("--store applies only to selectors"), "add the selectors whose entries the command needs, or leave out --store")
+			}
+			masked, err := envMasks(cmd, env, maskFiles)
 			if err != nil {
 				return err
+			}
+			var entries []store.Entry
+			if len(selectors) > 0 {
+				if err := useStore(cmd, env); err != nil {
+					return err
+				}
+				if entries, err = env.store.Values(activity.WithVia(cmd.Context(), "run"), selectors); err != nil {
+					return err
+				}
 			}
 			entries, keys, variables, err := sshKeys(entries)
 			if err != nil {
@@ -99,6 +123,7 @@ use 125, 126, or 127. See mk help exit-codes.`,
 				Path:      command[0],
 				Args:      command[1:],
 				Entries:   entries,
+				Masked:    masked,
 				Variables: variables,
 				Stdin:     env.Stdin,
 				Stdout:    env.Stdout,
@@ -140,8 +165,30 @@ use 125, 126, or 127. See mk help exit-codes.`,
 	// Flags stop at the first selector, so none of the command's arguments
 	// is taken for one of mk's.
 	cmd.Flags().SetInterspersed(false)
+	cmd.Flags().StringArray("mask-env", nil, "Mask the values of this env `<file>`, which the command loads itself")
 	addJSONFlag(cmd, "Write mk's own errors as JSON")
 	return cmd
+}
+
+func envMasks(cmd *cobra.Command, env *Env, files []string) ([][]byte, error) {
+	var masked [][]byte
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			return nil, withHint(&store.Error{Kind: store.KindNotFound, Message: "a --mask-env file does not exist"}, "check the path; the command did not start, since nothing of it would be masked")
+		case err != nil:
+			return nil, withHint(&store.Error{Kind: kindIO, Message: "cannot read a --mask-env file"}, fileHint)
+		}
+		f := envfile.Parse(data)
+		for _, p := range f.Problems() {
+			if p.Kind == envfile.Unterminated {
+				warn(cmd, env, fmt.Sprintf("%s has a quote at line %d that never closes or that loaders close on different lines", file, p.Line), "mk masks every loader's reading of it and of the lines after it; mk env list shows the line")
+			}
+		}
+		masked = append(masked, envfile.Masks(f)...)
+	}
+	return masked, nil
 }
 
 // sshKeys takes the entries of kind ssh out of entries, as keys for an SSH
@@ -189,7 +236,7 @@ func sshPassphraseError(ref store.Ref) error {
 // runOperands splits run's operands at the first -- into selectors, each an
 // entry or with an empty name a namespace, and the command. pflag records
 // the -- itself only when no selector precedes it.
-func runOperands(cmd *cobra.Command, args []string) ([]store.Ref, []string, error) {
+func runOperands(cmd *cobra.Command, args []string, optional bool) ([]store.Ref, []string, error) {
 	dash := cmd.ArgsLenAtDash()
 	if dash < 0 {
 		if dash = slices.Index(args, "--"); dash < 0 {
@@ -217,8 +264,8 @@ func runOperands(cmd *cobra.Command, args []string) ([]store.Ref, []string, erro
 		return nil, nil, usageError("mk flags must precede the first selector")
 	}
 	switch {
-	case len(operands) == 0:
-		return nil, nil, usageError("run needs at least one namespace or entry before --")
+	case len(operands) == 0 && !optional:
+		return nil, nil, usageError("run needs at least one namespace or entry, or --mask-env, before --")
 	case len(command) == 0:
 		return nil, nil, usageError("run needs a command after --")
 	}

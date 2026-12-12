@@ -78,7 +78,8 @@ func TestUsageNamesTheStoreOnce(t *testing.T) {
 		code int
 	}{
 		{[]string{"set", "--store", "work", "--stdin", "app/A", "app/B"}, "mk set --stdin --store work [--json] <namespace>/<NAME>", 2},
-		{[]string{"run", "--store", "work"}, "mk run --store work [--json] <selector>... -- <command> [<arg>...]", 125},
+		// A usage error opens no store, so it names none.
+		{[]string{"run", "--store", "work"}, "mk run [--store <name>] [--mask-env <file>]... [--json] [<selector>...] -- <command> [<arg>...]", 125},
 	} {
 		outcome, _, stderr := h.run(t, "", test.args...)
 		if outcome.Code != test.code || !strings.HasSuffix(stderr, "mk: hint: usage: "+test.hint+"\n") {
