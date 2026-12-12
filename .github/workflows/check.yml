@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_call:
     outputs:
       version:
@@ -36,7 +37,7 @@ jobs:
       - name: Look for changes outside the documentation
         id: diff
         env:
-          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           code=true
