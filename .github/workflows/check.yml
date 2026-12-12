@@ -3,18 +3,12 @@ name: Check
 on:
   push:
     branches: [main]
-    paths-ignore: &docs
-      - README.md
-      - AGENTS.md
-      - ".agents/**"
-      - "docs/**"
   pull_request:
-    paths-ignore: *docs
   workflow_call:
     outputs:
       version:
         description: The version in mygo.json, which the checked build reports.
-        value: ${{ jobs.check.outputs.version }}
+        value: ${{ jobs.test.outputs.version }}
 
 permissions:
   contents: read
@@ -28,7 +22,35 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Documentation-only changes skip lint and test. A release checks everything.
+  changes:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Look for changes outside the documentation
+        id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || (github.ref == 'refs/heads/main' && github.event.before) || '' }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          code=true
+          if [ -n "$BASE" ]; then
+            files=$(git diff --name-only "$BASE...$HEAD")
+            if ! grep -qvE '^(README\.md|AGENTS\.md|\.agents/.*|docs/.*)$' <<< "$files"; then
+              code=false
+            fi
+          fi
+          printf 'code=%s\n' "$code" >> "$GITHUB_OUTPUT"
+
   lint:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -64,7 +86,9 @@ jobs:
         with:
           version: ${{ env.GOLANGCI_LINT_VERSION }}
 
-  check:
+  test:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: macos-26
     timeout-minutes: 20
     outputs:
@@ -108,3 +132,17 @@ jobs:
             exit 1
           fi
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  # The required check. A job skipped by its condition reports success, but a
+  # workflow skipped by path filters reports nothing and blocks the pull request.
+  # always(), unlike !cancelled(), also fails a cancelled run instead of skipping.
+  check:
+    needs: [changes, lint, test]
+    if: always()
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    steps:
+      - name: Require every job to pass or skip
+        env:
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: test "$FAILED" = false
