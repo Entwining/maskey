@@ -97,20 +97,29 @@ func validHost(s string) bool {
 // origins, which list prints anyway.
 func Masks(f *File) [][]byte {
 	var out [][]byte
+	seen := map[string]bool{}
 	add := func(v []byte) {
-		if len(v) >= minMasked && !containsBytes(out, v) {
+		if len(v) >= minMasked && !seen[string(v)] {
+			seen[string(v)] = true
 			out = append(out, v)
 		}
 	}
-	for _, a := range parse(f.src, true).assignments {
-		for _, r := range append([][]byte{a.Value}, a.Alternates...) {
-			if !bareOrigin(r) {
-				add(r)
-			}
-			for _, password := range passwords(r) {
-				add(password)
-				if decoded, err := url.PathUnescape(string(password)); err == nil {
-					add([]byte(decoded))
+	sources := [][]byte{f.src}
+	if bytes.IndexByte(bytes.ReplaceAll(f.src, []byte("\r\n"), nil), '\r') >= 0 {
+		// Node removes every CR before it parses.
+		sources = append(sources, bytes.ReplaceAll(f.src, []byte("\r"), nil))
+	}
+	for _, src := range sources {
+		for _, a := range parse(src, true).assignments {
+			for _, r := range append([][]byte{a.Value}, a.Alternates...) {
+				if !bareOrigin(r) {
+					add(r)
+				}
+				for _, password := range passwords(r) {
+					add(password)
+					if decoded, err := url.PathUnescape(string(password)); err == nil {
+						add([]byte(decoded))
+					}
 				}
 			}
 		}

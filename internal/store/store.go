@@ -484,6 +484,11 @@ func (s *Store) Values(ctx context.Context, selections []Ref) ([]Entry, error) {
 	return s.read(ctx, selected)
 }
 
+// Entries reads the entries refs name, which a listing showed, in their
+// order. Unlike Values, it reads entries of one name from several
+// namespaces.
+func (s *Store) Entries(ctx context.Context, refs []Ref) ([]Entry, error) { return s.read(ctx, refs) }
+
 func (s *Store) read(ctx context.Context, refs []Ref) ([]Entry, error) {
 	accounts := make([]string, len(refs))
 	for i, ref := range refs {

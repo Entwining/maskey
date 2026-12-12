@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.0.15
+
+- `mk run --mask-env` scans output for all of a file's values in one pass, so masking a file with hundreds of values no longer slows the command's output in proportion to their number.
+- `mk env set` checks again, while it holds the file, that Git ignores it, so a file Git starts tracking while `mk` reads the value is refused with `not_ignored`. `mk env undo` restores the bytes only while Git holds the file no more openly than when `mk env` wrote it, so a backup that could hold secrets does not land in a file Git started tracking, and otherwise fails with `not_ignored` and keeps the backup. A backup that `mk` 0.0.14 made counts as one of an ignored file. Undoing an edit of a file Git tracked all along works as before.
+- `mk env undo` marks a backup before it restores the file. If it then cannot remove the backup, it warns, and the next undo skips that backup instead of failing with `conflict`.
+- On a volume that ignores case, a file named with its directories in another case, such as `App/.env` and `app/.env`, shares one set of backups and one Git status.
+- `mk env undo` and `mk env clean` of a file without backups leave no directory behind, and the backup directories of files without backups are removed. Other files' expired backups are pruned once per command.
+- `mk env` reads a lone CR as a line ending, a quoted value that follows the `=` on the next line or after a Unicode space as motdotla/dotenv and python-dotenv read it, and the first line of a backquoted value that spans lines as python-dotenv reads it. `mk run --mask-env` masks these readings, and Node's, which drops every CR, and the lines such a value spans are listed by number.
+- `mk env diff` reports that other lines differ when a changed key's comment or an assignment it overrides changed too.
+- `mk env set --from` and `mk set --from` refuse a key pasted without quotes whose PEM block has no END line, which loaders read as its first line only.
+- `mk env list` asks Git about the files of one directory together, `mk set --from` reads the entries it compares in one request, and `mk env unset` and `mk env resolve` rewrite a file in one pass.
+
 ## 0.0.14
 
 - `mk env` reads and edits env files such as `.env.local` without showing a value. `mk env list` shows each file's keys, whether each is set, the scheme, host, and port of a URL value, and whether Git tracks or ignores the file. `mk env diff` compares files or Git revisions key by key. `mk env set` writes one key from an entry, a generated secret, standard input, another env file, or `--value` for text that is not secret; `mk env unset` removes keys and `mk env split` repairs a line two assignments were glued onto. `mk env resolve` settles a merge or rebase conflict key by key from Git's stages. Every write saves the previous file under `~/Library/Caches/io.github.entwining.maskey/env`; `mk env undo` restores it and `mk env clean` removes the backups. `mk uninstall` removes that directory.

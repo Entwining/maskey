@@ -2,8 +2,6 @@ package cli
 
 import (
 	"bytes"
-	"errors"
-	"slices"
 
 	"github.com/spf13/cobra"
 
@@ -53,36 +51,20 @@ func fileValues(cmd *cobra.Command, refs []store.Ref) ([][]byte, error) {
 // of kind ssh differs unread, since mk set may store a key otherwise than
 // it was given.
 func differing(cmd *cobra.Command, env *Env, refs []store.Ref, values [][]byte, attributes map[store.Ref]store.Attributes, unchanged map[store.Ref]bool) ([]store.Ref, error) {
-	// One read per batch of names: Values refuses two entries of one name,
-	// which mk run could not tell apart.
-	var batches [][]int
+	var compared []int
+	var selections []store.Ref
 	for i, ref := range refs {
-		a, exists := attributes[ref]
-		if !exists || store.ValueKindOf(ref.Name, a.Kind) == store.ValueSSH {
-			continue
+		if a, exists := attributes[ref]; exists && store.ValueKindOf(ref.Name, a.Kind) != store.ValueSSH {
+			compared = append(compared, i)
+			selections = append(selections, ref)
 		}
-		b := slices.IndexFunc(batches, func(batch []int) bool {
-			return !slices.ContainsFunc(batch, func(j int) bool { return refs[j].Name == ref.Name })
-		})
-		if b < 0 {
-			b, batches = len(batches), append(batches, nil)
-		}
-		batches[b] = append(batches[b], i)
 	}
-	for _, batch := range batches {
-		selections := make([]store.Ref, len(batch))
-		for k, i := range batch {
-			selections[k] = refs[i]
-		}
-		entries, err := env.store.Values(activity.WithVia(cmd.Context(), "env"), selections)
+	if len(selections) > 0 {
+		entries, err := env.store.Entries(activity.WithVia(cmd.Context(), "env"), selections)
 		if err != nil {
-			var e *store.Error
-			if errors.As(err, &e) && e.Argument > 0 {
-				err = atArgument(err, batch[e.Argument-1]+1)
-			}
 			return nil, err
 		}
-		for k, i := range batch {
+		for k, i := range compared {
 			if bytes.Equal(entries[k].Value, values[i]) {
 				unchanged[refs[i]] = true
 			}

@@ -72,7 +72,7 @@ mk run --mask-env .env.local -- npm test       # mask the values a program loads
 
 `mk env set` writes one key from one source: `--entry`, `--generate`, `--stdin`, `--from` another env file or Git revision, or `--value` for text that is not secret. A secret goes only into a file named `.env` or `.env.<suffix>` that Git ignores, or that is in no repository. If Git does not ignore an untracked file, `mk` fails with `not_ignored`; add the file to the exclude file `git rev-parse --git-path info/exclude` names, which stays on this Mac, and retry. If Git tracks the file, the secret would be published with it, so choose another file.
 
-Every write saves the file's previous bytes under `~/Library/Caches/io.github.entwining.maskey/env`, keeping the newest 5 per file. The next `mk env` write, undo, or clean removes backups older than 7 days. `mk env undo <file>` restores them and `mk env clean <file>` removes them.
+Every write saves the file's previous bytes under `~/Library/Caches/io.github.entwining.maskey/env`, keeping the newest 5 per file. The next `mk env` write, undo, or clean removes backups older than 7 days. `mk env undo <file>` restores them and `mk env clean <file>` removes them. Undo restores the bytes only while Git holds the file no more openly than when `mk env` wrote it: a file Git ignored then, or that no repository held, must still be one, and a file untracked then must not be tracked now; otherwise undo fails with `not_ignored` and keeps the backup.
 
 `mk set --from <file> <namespace>/<NAME>` stores a value an env file holds and leaves an entry that already holds it unchanged. An entry with another value is replaced only after you confirm on a terminal or pass `--yes`.
 

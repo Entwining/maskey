@@ -35,6 +35,6 @@ func FuzzRender(f *testing.F) {
 
 func TestRenderSingleQuotesABackslash(t *testing.T) {
 	if text, portable, _ := Render([]byte(`\d+ x`)); string(text) != `'\d+ x'` || !portable {
-		t.Fatalf("%s %v", text, portable)
+		t.Fatalf("not single-quoted, or portable %v", portable)
 	}
 }

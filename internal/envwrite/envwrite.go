@@ -51,6 +51,12 @@ type Record struct {
 	After  string   `json:"after"`
 	Op     string   `json:"op"`
 	Keys   []string `json:"keys"`
+	// Status is what the guard reported of the file when it was written,
+	// for undo's check; an older mk wrote no status.
+	Status string `json:"status,omitempty"`
+	// Kept is set when undo restored the file but could not remove the
+	// backup, which the next undo then skips.
+	Kept bool `json:"-"`
 
 	name string
 }
@@ -59,54 +65,15 @@ type Record struct {
 type Backups struct {
 	Root string
 	Now  func() time.Time
+
+	// swept is set once the backups of other files were pruned.
+	swept bool
 }
 
-// Resolve is the absolute real path of path, which need not exist: links
-// in its directory, and the file itself if it is a link, are resolved, and
-// .. after a link leads where the system takes it. It is absolute so that
-// the Git checks start from the file's own directory and each file has one
-// backup directory, whatever directory mk ran in.
-func Resolve(path string) (string, error) {
-	if !filepath.IsAbs(path) {
-		// Joined as is: filepath.Join would drop a .. that follows a link,
-		// in path or in the $PWD that os.Getwd can give.
-		wd, err := os.Getwd()
-		if err != nil {
-			return "", err
-		}
-		path = wd + string(filepath.Separator) + path
-	}
-	real, err := filepath.EvalSymlinks(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		i := strings.LastIndexByte(path, filepath.Separator)
-		dir, err := filepath.EvalSymlinks(path[:i+1])
-		if err != nil {
-			return "", err
-		}
-		return filepath.Join(dir, path[i+1:]), nil
-	}
-	if err != nil {
-		return "", err
-	}
-	return storedCase(real), nil
-}
-
-// storedCase is real with its name as the directory stores it: a volume
-// that ignores case finds the file under any case, but Git looks its name
-// up exactly.
-func storedCase(real string) string {
-	dir, name := filepath.Split(real)
-	entries, err := os.ReadDir(dir)
-	if err != nil || slices.ContainsFunc(entries, func(e fs.DirEntry) bool { return e.Name() == name }) {
-		return real
-	}
-	for _, e := range entries {
-		if strings.EqualFold(e.Name(), name) {
-			return dir + e.Name()
-		}
-	}
-	return real
-}
+// A Guard runs while the file is locked, before it is replaced: it refuses
+// a write the file may not take, and reports the file's status, which the
+// record keeps.
+type Guard func() (status string, err error)
 
 // Edit replaces the file at the real path with what edit makes of its
 // bytes, after saving them. edit gets nil and false for a file that does
@@ -114,11 +81,15 @@ func storedCase(real string) string {
 // then leaves the backup directory alone.
 //
 // A write's record is pending until the file is replaced, so that undo
-// can tell a write that stopped before it from one an editor reverted.
-func (b *Backups) Edit(path, op string, edit func(old []byte, existed bool) (out []byte, keys []string, err error)) (bool, error) {
-	if old, _, existed, err := read(path); err != nil {
+// can tell a write that stopped before it from one an editor reverted. A
+// nil guard refuses nothing.
+func (b *Backups) Edit(path, op string, guard Guard, edit func(old []byte, existed bool) (out []byte, keys []string, err error)) (bool, error) {
+	first, _, firstExisted, err := read(path)
+	if err != nil {
 		return false, err
-	} else if out, _, err := edit(old, existed); err != nil || existed && bytes.Equal(out, old) {
+	}
+	out, keys, err := edit(first, firstExisted)
+	if err != nil || firstExisted && bytes.Equal(out, first) {
 		return false, err
 	}
 	unlock, dir, err := b.lock(path)
@@ -131,14 +102,21 @@ func (b *Backups) Edit(path, op string, edit func(old []byte, existed bool) (out
 	if err != nil {
 		return false, err
 	}
-	out, keys, err := edit(old, existed)
-	if err != nil || existed && bytes.Equal(out, old) {
-		return false, err
+	if existed != firstExisted || !bytes.Equal(old, first) {
+		if out, keys, err = edit(old, existed); err != nil || existed && bytes.Equal(out, old) {
+			return false, err
+		}
+	}
+	status := ""
+	if guard != nil {
+		if status, err = guard(); err != nil {
+			return false, err
+		}
 	}
 	if !existed {
 		mode = 0o600
 	}
-	record := Record{Path: path, Existed: existed, Mode: mode, After: digest(out), Op: op, Keys: keys}
+	record := Record{Path: path, Existed: existed, Mode: mode, After: digest(out), Op: op, Keys: keys, Status: status}
 	if existed {
 		record.Before = digest(old)
 	}
@@ -175,14 +153,18 @@ func unchangedSince(path string, data []byte, existed bool) func() error {
 }
 
 // Undo restores the bytes the last write of path replaced, if the file
-// still holds what that write left, and returns its record. The backups of
-// a write that an mk stopped before it replaced the file are dropped.
-func (b *Backups) Undo(path string) (Record, error) {
+// still holds what that write left, and returns its record. check, if not
+// nil, gets the record's status and must pass before undo puts back bytes
+// the file held; removing a file the write created needs no check. The
+// backups of a write that an mk stopped before it replaced the file, or
+// that an undo restored, are dropped.
+func (b *Backups) Undo(path string, check func(status string) error) (Record, error) {
 	unlock, dir, err := b.lock(path)
 	if err != nil {
 		return Record{}, err
 	}
 	defer unlock()
+	defer dropIfEmpty(dir)
 	b.prune(dir)
 	current, _, exists, err := read(path)
 	if err != nil {
@@ -193,9 +175,9 @@ func (b *Backups) Undo(path string) (Record, error) {
 		return Record{}, err
 	}
 	for _, name := range slices.Backward(names) {
-		record, finished, err := load(dir, name)
+		record, state, err := load(dir, name)
 		switch {
-		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrDamaged) && !finished:
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, ErrDamaged) && state == pending:
 			// The bytes were saved and the record never was, in full.
 			_ = remove(dir, name)
 			continue
@@ -204,14 +186,31 @@ func (b *Backups) Undo(path string) (Record, error) {
 		case record.Path != path || record.Existed != (record.Before != ""):
 			return Record{}, ErrDamaged
 		case exists && digest(current) == record.After:
+			if check != nil && record.Existed {
+				if err := check(record.Status); err != nil {
+					return Record{}, err
+				}
+			}
+			// Marked first, so that an undo that restores the file and cannot
+			// remove the backup leaves one the next undo skips.
+			if err := os.Rename(filepath.Join(dir, name+state), filepath.Join(dir, name+undoing)); err != nil {
+				return Record{}, err
+			}
 			if err := b.restore(record, dir, current, exists); err != nil {
 				return Record{}, err
 			}
-			_ = remove(dir, name)
+			record.Kept = remove(dir, name) != nil
 			return record, nil
-		case !finished && exists == record.Existed && (!exists || digest(current) == record.Before):
-			// The write stopped before it replaced the file.
+		case state == undoing:
+			// An undo restored the file, or the file changed since, which
+			// the older records tell.
 			_ = remove(dir, name)
+			continue
+		case state == pending && exists == record.Existed && (!exists || digest(current) == record.Before):
+			// The write stopped before it replaced the file.
+			if err := remove(dir, name); err != nil {
+				return Record{}, err
+			}
 			continue
 		}
 		return Record{}, ErrModified
@@ -226,6 +225,7 @@ func (b *Backups) Clean(path string) (int, error) {
 		return 0, err
 	}
 	defer unlock()
+	defer dropIfEmpty(dir)
 	b.prune(dir)
 	names, err := records(dir)
 	if err != nil {
@@ -266,27 +266,69 @@ func (b *Backups) restore(record Record, dir string, current []byte, exists bool
 func (b *Backups) lock(path string) (unlock func(), dir string, err error) {
 	sum := sha256.Sum256([]byte(path))
 	dir = filepath.Join(b.Root, hex.EncodeToString(sum[:])[:16])
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil, "", err
-	}
-	f, err := os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, "", err
-	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+	for {
+		// dropIfEmpty can remove the directory while MkdirAll makes it, which
+		// it reports as EEXIST, before this mk opens its lock, which macOS
+		// reports as EINVAL while the removal runs, or while it waits for it.
+		err := os.MkdirAll(dir, 0o700)
+		var f *os.File
+		if err == nil {
+			f, err = os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+		}
+		if errors.Is(err, fs.ErrExist) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL) {
+			continue
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+			f.Close()
+			return nil, "", err
+		}
+		held, err := isLock(f, dir)
+		if held {
+			return func() { f.Close() }, dir, nil
+		}
 		f.Close()
-		return nil, "", err
+		if err != nil {
+			return nil, "", err
+		}
 	}
-	return func() { f.Close() }, dir, nil
+}
+
+// isLock reports whether f, a lock this mk holds, is still dir's lock.
+func isLock(f *os.File, dir string) (bool, error) {
+	opened, err := f.Stat()
+	if err != nil {
+		return false, err
+	}
+	now, err := os.Stat(filepath.Join(dir, "lock"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil && os.SameFile(opened, now), err
+}
+
+// dropIfEmpty removes dir, whose lock the caller holds, when it keeps no
+// backups.
+func dropIfEmpty(dir string) {
+	if names, err := records(dir); err == nil && len(names) == 0 {
+		_ = os.Remove(filepath.Join(dir, "lock"))
+		_ = os.Remove(dir)
+	}
 }
 
 // The suffixes of a write's files: the bytes it replaced, its record while
-// the write runs, and its record once the file is replaced.
+// the write runs, its record once the file is replaced, and its record once
+// an undo starts restoring the file.
 const (
 	saved   = ".bak"
 	pending = ".pending"
 	done    = ".json"
+	undoing = ".undoing"
 )
+
+var suffixes = []string{saved, pending, done, undoing}
 
 // save writes the bytes a write replaces and its pending record, naming
 // them after the time, and sets record's name.
@@ -320,14 +362,18 @@ func (b *Backups) save(dir string, record *Record, old []byte) error {
 	return err
 }
 
-// prune drops the backups of every file older than maxAge, skipping a
-// directory another mk holds, and those of dir beyond the newest kept.
+// prune drops the backups of dir beyond the newest kept, and the first
+// time the backups older than maxAge of every file, skipping a directory
+// another mk holds.
 func (b *Backups) prune(dir string) {
 	cutoff := strconv.FormatInt(b.Now().Add(-maxAge).UnixNano(), 10)
-	entries, _ := os.ReadDir(b.Root)
-	for _, entry := range entries {
-		if other := filepath.Join(b.Root, entry.Name()); other != dir {
-			pruneUnheld(other, cutoff)
+	if !b.swept {
+		b.swept = true
+		entries, _ := os.ReadDir(b.Root)
+		for _, entry := range entries {
+			if other := filepath.Join(b.Root, entry.Name()); other != dir {
+				pruneUnheld(other, cutoff)
+			}
 		}
 	}
 	names, _ := records(dir)
@@ -349,12 +395,16 @@ func pruneUnheld(dir, cutoff string) {
 	if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return
 	}
+	if held, _ := isLock(f, dir); !held {
+		return
+	}
 	names, _ := records(dir)
 	for _, name := range names {
 		if compareNames(name, cutoff) < 0 {
 			_ = remove(dir, name)
 		}
 	}
+	dropIfEmpty(dir)
 }
 
 // compareNames orders record names, times in decimal nanoseconds.
@@ -377,7 +427,7 @@ func records(dir string) ([]string, error) {
 	}
 	var names []string
 	for _, entry := range entries {
-		for _, suffix := range []string{saved, pending, done} {
+		for _, suffix := range suffixes {
 			if name, ok := strings.CutSuffix(entry.Name(), suffix); ok && !slices.Contains(names, name) {
 				names = append(names, name)
 			}
@@ -387,26 +437,27 @@ func records(dir string) ([]string, error) {
 	return names, nil
 }
 
-// load reads the record name, and whether the write finished replacing
-// the file.
-func load(dir, name string) (record Record, finished bool, err error) {
-	data, err := os.ReadFile(filepath.Join(dir, name+done))
-	finished = !errors.Is(err, fs.ErrNotExist)
-	if !finished {
-		data, err = os.ReadFile(filepath.Join(dir, name+pending))
+// load reads the record name, and its suffix, which tells how far its
+// write and its undo got.
+func load(dir, name string) (record Record, state string, err error) {
+	var data []byte
+	for _, state = range []string{undoing, done, pending} {
+		if data, err = os.ReadFile(filepath.Join(dir, name+state)); !errors.Is(err, fs.ErrNotExist) {
+			break
+		}
 	}
 	if err != nil {
-		return Record{}, finished, err
+		return Record{}, state, err
 	}
 	if err := json.Unmarshal(data, &record); err != nil {
-		return Record{}, finished, ErrDamaged
+		return Record{}, state, ErrDamaged
 	}
 	record.name = name
-	return record, finished, nil
+	return record, state, nil
 }
 
 func remove(dir, name string) error {
-	for _, suffix := range []string{saved, pending, done} {
+	for _, suffix := range suffixes {
 		if err := os.Remove(filepath.Join(dir, name+suffix)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}

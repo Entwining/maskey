@@ -2,6 +2,7 @@ package envfile
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"slices"
 )
@@ -38,6 +39,9 @@ func Diff(from, to *File) Changes {
 			d.Change = "removed"
 		case !bytes.Equal(a.Value, b.Value):
 			d.Change = "changed"
+			if !slices.EqualFunc(from.shape(key), to.shape(key), bytes.Equal) {
+				c.OtherLinesDiffer = true
+			}
 		default:
 			if !slices.EqualFunc(from.statements(key), to.statements(key), bytes.Equal) {
 				c.OtherLinesDiffer = true
@@ -125,49 +129,70 @@ func Merge(base, ours, theirs *File, take map[string]Side) (out []byte, report M
 			report.CommentsIgnored = true
 		}
 	}
-	out = ours.src
-	for _, key := range apply {
-		// An assignment taken can change where the quotes of others close,
-		// which Unset refuses.
-		if out, err = Parse(out).take(theirs, key); err != nil {
-			return nil, report, err
-		}
-	}
+	out = ours.take(theirs, apply)
+	// An assignment taken can change where the quotes of others close.
 	if err := Parse(out).Editable(); err != nil {
 		return nil, report, err
 	}
 	return out, report, nil
 }
 
-// take returns f with key as theirs has it: theirs' effective assignment
-// replaces f's, or follows the assignment that precedes it in theirs, or
-// ends the file; without one in theirs, f loses every assignment of key.
-func (f *File) take(theirs *File, key string) ([]byte, error) {
-	t, ok := theirs.Lookup(key)
-	if !ok {
-		out, _, err := f.Unset(key)
-		return out, err
+// take returns f with keys as theirs has them. Theirs' effective assignment
+// of a key replaces f's, or follows the assignment that precedes it in
+// theirs, or ends the file; without one in theirs, f loses every assignment
+// of the key.
+func (f *File) take(theirs *File, keys []string) []byte {
+	type edit struct {
+		start, end int
+		text       []byte
 	}
-	statement := theirs.src[t.start:t.end]
+	var edits []edit
 	ending := f.lineEnding()
-	if !bytes.HasSuffix(statement, []byte("\n")) {
-		statement = append(bytes.Clone(statement), ending...)
-	}
-	if a, ok := f.Lookup(key); ok {
-		return splice(f.src, a.start, a.end, statement), nil
-	}
-	at := len(f.src)
-	if i := slices.IndexFunc(theirs.assignments, func(a Assignment) bool { return a.start == t.start }); i > 0 {
-		if prev, ok := f.Lookup(theirs.assignments[i-1].Key); ok {
-			at = prev.end
+	inserted := map[string]int{}
+	for _, key := range keys {
+		t, ok := theirs.Lookup(key)
+		if !ok {
+			for _, i := range f.index[key] {
+				edits = append(edits, edit{f.assignments[i].start, f.assignments[i].end, nil})
+			}
+			continue
 		}
+		statement := theirs.src[t.start:t.end]
+		if !endsLine(statement) {
+			statement = append(bytes.Clone(statement), ending...)
+		}
+		if a, ok := f.Lookup(key); ok {
+			edits = append(edits, edit{a.start, a.end, statement})
+			continue
+		}
+		at := len(f.src)
+		if i := theirs.index[key]; i[len(i)-1] > 0 {
+			prev := theirs.assignments[i[len(i)-1]-1].Key
+			if a, ok := f.Lookup(prev); ok {
+				at = a.end
+			} else if p, ok := inserted[prev]; ok {
+				at = p
+			}
+		}
+		inserted[key] = at
+		edits = append(edits, edit{at, at, statement})
 	}
-	out := f.src
-	if at == len(out) && len(out) > 0 && out[len(out)-1] != '\n' {
-		out = append(bytes.Clone(out), ending...)
-		at = len(out)
+	// Assignments inserted at one place keep their order, before what starts
+	// there.
+	slices.SortStableFunc(edits, func(a, b edit) int {
+		return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(a.end, b.end))
+	})
+	var out []byte
+	pos := 0
+	for _, e := range edits {
+		out = append(out, f.src[pos:e.start]...)
+		if e.start == e.end && !endsLine(out) {
+			out = append(out, ending...)
+		}
+		out = append(out, e.text...)
+		pos = e.end
 	}
-	return splice(out, at, at, statement), nil
+	return append(out, f.src[pos:]...)
 }
 
 // sameValue reports whether a and b hold key the same way: both without
@@ -181,9 +206,11 @@ func sameValue(a, b *File, key string) bool {
 // keysOf are the keys of files, each once, in the order the files give.
 func keysOf(files ...*File) []string {
 	var keys []string
+	seen := map[string]bool{}
 	for _, f := range files {
 		for _, a := range f.assignments {
-			if !slices.Contains(keys, a.Key) {
+			if !seen[a.Key] {
+				seen[a.Key] = true
 				keys = append(keys, a.Key)
 			}
 		}
@@ -194,10 +221,8 @@ func keysOf(files ...*File) []string {
 // lines are the first lines of key's assignments.
 func (f *File) lines(key string) []int {
 	var lines []int
-	for _, a := range f.assignments {
-		if a.Key == key {
-			lines = append(lines, a.Line)
-		}
+	for _, i := range f.index[key] {
+		lines = append(lines, f.assignments[i].Line)
 	}
 	return lines
 }
@@ -205,10 +230,18 @@ func (f *File) lines(key string) []int {
 // statements are key's assignments as written.
 func (f *File) statements(key string) [][]byte {
 	var out [][]byte
-	for _, a := range f.assignments {
-		if a.Key == key {
-			out = append(out, f.src[a.start:a.end])
-		}
+	for _, i := range f.index[key] {
+		a := f.assignments[i]
+		out = append(out, f.src[a.start:a.end])
+	}
+	return out
+}
+
+// shape is statements with the value of the one loaders apply left out.
+func (f *File) shape(key string) [][]byte {
+	out := f.statements(key)
+	if a, ok := f.Lookup(key); ok {
+		out[len(out)-1] = slices.Concat(f.src[a.start:a.valueStart], f.src[a.valueEnd:a.end])
 	}
 	return out
 }

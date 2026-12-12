@@ -79,7 +79,7 @@ restores the file with its markers.`,
 			}
 			described := describeStages(ctx, real)
 			var report envfile.MergeReport
-			changed, err := editFile(env, real, "resolve", func(*envfile.File, []byte, bool) ([]byte, []string, error) {
+			changed, err := editFile(ctx, env, real, "resolve", false, func([]byte, bool) ([]byte, []string, error) {
 				out, r, err := envfile.Merge(envfile.Parse(stages[0]), envfile.Parse(stages[1]), envfile.Parse(stages[2]), take)
 				report = r
 				switch {

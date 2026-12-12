@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -126,10 +127,15 @@ func gitBlob(ctx context.Context, dir, object string) ([]byte, error) {
 // git runs git in dir, or the current directory for "", and returns its
 // output. Its stderr, which can quote a file, is dropped.
 func git(ctx context.Context, dir string, args ...string) ([]byte, error) {
+	return gitWithInput(ctx, dir, "", args...)
+}
+
+func gitWithInput(ctx context.Context, dir, input string, args ...string) ([]byte, error) {
 	if dir != "" {
 		args = append([]string{"-C", dir}, args...)
 	}
 	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Stdin = strings.NewReader(input)
 	cmd.Stderr = io.Discard
 	return cmd.Output()
 }
@@ -167,27 +173,74 @@ func repository(real string) (string, error) {
 // or outside any repository, which mk establishes itself, so that a
 // repository git cannot read is not taken for none.
 func gitStatus(ctx context.Context, real string) (string, error) {
-	if repo, err := repository(real); err != nil {
+	statuses, err := gitStatuses(ctx, []string{real})
+	if err != nil {
 		return "", err
-	} else if repo == "" {
-		return "outside", nil
 	}
-	dir, name := filepath.Dir(real), filepath.Base(real)
+	return statuses[0], nil
+}
+
+// gitStatuses are the gitStatus of each file at reals, asking Git once
+// for the files of one directory.
+func gitStatuses(ctx context.Context, reals []string) ([]string, error) {
+	statuses := make([]string, len(reals))
+	byDir := map[string][]int{}
+	var dirs []string
+	for i, real := range reals {
+		dir := filepath.Dir(real)
+		if _, ok := byDir[dir]; !ok {
+			dirs = append(dirs, dir)
+		}
+		byDir[dir] = append(byDir[dir], i)
+	}
 	unanswered := envError(store.KindPrerequisite, "Git cannot say whether it tracks or ignores the file", "check that git status works in the repository, then retry")
-	switch _, err := git(ctx, dir, "ls-files", "--error-unmatch", "--", ":(literal)"+name); exitStatus(err) {
-	case 0:
-		return "tracked", nil
-	case 1:
-	default:
-		return "", unanswered
+	for _, dir := range dirs {
+		files := byDir[dir]
+		if repo, err := repository(reals[files[0]]); err != nil {
+			return nil, err
+		} else if repo == "" {
+			for _, i := range files {
+				statuses[i] = "outside"
+			}
+			continue
+		}
+		args := []string{"ls-files", "-z", "--"}
+		for _, i := range files {
+			args = append(args, ":(literal)"+filepath.Base(reals[i]))
+		}
+		tracked, err := git(ctx, dir, args...)
+		if err != nil {
+			return nil, unanswered
+		}
+		var untracked strings.Builder
+		for _, i := range files {
+			if name := filepath.Base(reals[i]); !printed(tracked, name) {
+				untracked.WriteString(name + "\x00")
+			}
+		}
+		var ignored []byte
+		if untracked.Len() > 0 {
+			if ignored, err = gitWithInput(ctx, dir, untracked.String(), "check-ignore", "-z", "--stdin"); exitStatus(err) > 1 || exitStatus(err) < 0 {
+				return nil, unanswered
+			}
+		}
+		for _, i := range files {
+			switch name := filepath.Base(reals[i]); {
+			case printed(tracked, name):
+				statuses[i] = "tracked"
+			case printed(ignored, name):
+				statuses[i] = "ignored"
+			default:
+				statuses[i] = "untracked"
+			}
+		}
 	}
-	switch _, err := git(ctx, dir, "check-ignore", "-q", "--", name); exitStatus(err) {
-	case 0:
-		return "ignored", nil
-	case 1:
-		return "untracked", nil
-	}
-	return "", unanswered
+	return statuses, nil
+}
+
+// printed reports whether Git's NUL-separated output names name.
+func printed(output []byte, name string) bool {
+	return slices.Contains(strings.Split(string(output), "\x00"), name)
 }
 
 // secretTarget checks that a secret may go into the file at real: a name
@@ -198,13 +251,19 @@ func secretTarget(ctx context.Context, real string) error {
 			"write it into such a file, resolving links; --value writes text that is not secret anywhere")
 	}
 	status, err := gitStatus(ctx, real)
-	switch {
-	case err != nil:
+	if err != nil {
 		return err
-	case status == "tracked":
+	}
+	return refuseSecret(real, status)
+}
+
+// refuseSecret refuses a secret for a file of Git status status.
+func refuseSecret(real, status string) error {
+	switch status {
+	case "tracked":
 		return envError(kindNotIgnored, "Git tracks the file, so the secret would be published with it",
 			"stop and tell the owner; do not write the secret into a tracked file")
-	case status == "untracked":
+	case "untracked":
 		return envError(kindNotIgnored, "Git does not ignore the file",
 			"add the line "+excludeLine(real)+" to the file git -C "+shellQuote(filepath.Dir(real))+" rev-parse --path-format=absolute --git-path info/exclude prints, which stays on this Mac, then retry")
 	}
@@ -267,24 +326,61 @@ func backups(env *Env) (*envwrite.Backups, error) {
 }
 
 // editFile replaces the file at real, which envwrite.Resolve gave, with
-// what edit makes of it, after saving its bytes.
-func editFile(env *Env, real, op string, edit func(f *envfile.File, old []byte, existed bool) ([]byte, []string, error)) (bool, error) {
+// what edit makes of it, after saving its bytes. A secret write checks
+// again, while the file is locked, that secretTarget accepts it.
+func editFile(ctx context.Context, env *Env, real, op string, secret bool, edit func(old []byte, existed bool) ([]byte, []string, error)) (bool, error) {
 	b, err := backups(env)
 	if err != nil {
 		return false, err
 	}
-	changed, err := b.Edit(real, op, func(old []byte, existed bool) ([]byte, []string, error) {
-		return edit(envfile.Parse(old), old, existed)
-	})
+	changed, err := b.Edit(real, op, writeGuard(ctx, real, secret), edit)
 	if err != nil {
 		return changed, fileError(err)
 	}
 	return changed, nil
 }
 
+// writeGuard gives the file's Git status for undoCheck, none when Git
+// cannot give it. For a secret, whose file name secretTarget accepted, it
+// checks again that Git still ignores the file.
+func writeGuard(ctx context.Context, real string, secret bool) envwrite.Guard {
+	return func() (string, error) {
+		status, err := gitStatus(ctx, real)
+		switch {
+		case !secret && err != nil:
+			return "", nil
+		case err == nil && secret:
+			err = refuseSecret(real, status)
+		}
+		return status, err
+	}
+}
+
+// undoCheck refuses to put back bytes that could hold secrets into a file
+// Git now holds more openly than when mk wrote it: tracked over untracked,
+// untracked over ignored or in no repository. A write of unknown status
+// counts as one to an ignored file.
+func undoCheck(ctx context.Context, real string) func(string) error {
+	exposure := func(status string) int {
+		return map[string]int{"untracked": 1, "tracked": 2}[status]
+	}
+	return func(was string) error {
+		status, err := gitStatus(ctx, real)
+		switch {
+		case err != nil:
+			return err
+		case exposure(status) > exposure(was):
+			return refuseSecret(real, status)
+		}
+		return nil
+	}
+}
+
 // resolved is the real path of the file argument.
-func resolved(file string) (string, error) {
-	real, err := envwrite.Resolve(file)
+func resolved(file string) (string, error) { return resolvedBy(new(envwrite.Resolver), file) }
+
+func resolvedBy(r *envwrite.Resolver, file string) (string, error) {
+	real, err := r.Resolve(file)
 	if err != nil {
 		return "", fileError(err)
 	}
