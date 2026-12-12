@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.14
+
+- `mk env` reads and edits env files such as `.env.local` without showing a value. `mk env list` shows each file's keys, whether each is set, the scheme, host, and port of a URL value, and whether Git tracks or ignores the file. `mk env diff` compares files or Git revisions key by key. `mk env set` writes one key from an entry, a generated secret, standard input, another env file, or `--value` for text that is not secret; `mk env unset` removes keys and `mk env split` repairs a line two assignments were glued onto. `mk env resolve` settles a merge or rebase conflict key by key from Git's stages. Every write saves the previous file under `~/Library/Caches/io.github.entwining.maskey/env`; `mk env undo` restores it and `mk env clean` removes the backups. `mk uninstall` removes that directory.
+- A secret goes only into a file named `.env` or `.env.<suffix>` that Git ignores or that is in no repository. A write that Git would track or not ignore fails with the new error kind `not_ignored`, exit status 18.
+- `mk run --mask-env <file>` masks the values of env files the command loads itself, without setting them. With it, selectors are optional, and `mk run` opens no store without selectors; `--store` without selectors fails with `usage`.
+- `mk set --from <source>` stores the value an env file assigns to each entry's NAME, or to `--key`. An existing entry with the same value is `unchanged`; one with another value is replaced only with `--yes` or after the question on a terminal, and otherwise fails with `exists`.
+- The activity record tags the reads of `mk env set --entry` and `mk set --from` with `env`.
+
 ## 0.0.13
 
 - Removing a Bitwarden store or replacing its token now ends a read that was already waiting behind another request to that store. It fails with `conflict` at once instead of waiting for that request or its own time limit.

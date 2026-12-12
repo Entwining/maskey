@@ -189,6 +189,7 @@ func exitCodesTopic() *cobra.Command {
   15   permission_denied       the access token may not do this
   16   rate_limited            a remote store asked for fewer requests
   17   remote_error            a remote store failed or answered unusably
+  18   not_ignored             a secret would go into a file Git does not ignore
   130  cancelled               interrupted or confirmation declined
 
 mk run returns its child's status or ends by the same signal. For mk's own
@@ -211,19 +212,21 @@ and changes neither output nor status.
 Questions and hidden value prompts appear on the controlling terminal, not
 on stdout or stderr, so with --json stderr holds only JSON lines; mk falls
 back to stdin and stderr only when it cannot open that terminal. Without a
-terminal on stdin, set, store add, and store token need --stdin. Delete,
-store remove, and uninstall need --yes. set --stdin asks on the terminal
-only for an SSH key's passphrase.
+terminal on stdin, set needs --stdin or --from, and store add and store
+token need --stdin. Delete, store remove, and uninstall need --yes. set
+--stdin asks on the terminal only for an SSH key's passphrase.
 
 set, delete, grant, and revoke validate all references and collect
 required input before writing. set without --stdin or --yes asks once
 before replacing existing values, and warns before creating an entry
-whose name differs only in case from an existing one. Writes run in
-argument order and stop at the first failure; earlier writes remain. A
-batch is not a transaction. A write failure reports completed and
-not_attempted, even when either list is empty. The failed argument is in
-neither list. Preflight failures change nothing. Never replay an
-uncertain write without checking it in Maskey; mk list --json shows
+whose name differs only in case from an existing one. set --from leaves
+an entry that already holds the value unchanged; without a terminal, it
+fails with exists for one that holds another value unless given --yes.
+Writes run in argument order and stop at the first failure; earlier
+writes remain. A batch is not a transaction. A write failure reports
+completed and not_attempted, even when either list is empty. The failed
+argument is in neither list. Preflight failures change nothing. Never
+replay an uncertain write without checking it in Maskey; mk list --json shows
 program_access but not whether a value was replaced.
 
 In text mode, each confirmed write prints its result on stdout. With
@@ -240,6 +243,13 @@ confirmed writes. rename, setup, skill install, and uninstall write their
 result only after the operation, so when they cannot write it, the
 operation was done: mk list shows a rename, and setup, skill install, and
 uninstall can run again for their report.
+
+mk env set, unset, split, resolve, undo, and clean print one line per
+result, or with --json {"results":[...]}, each with file and action:
+added, replaced, removed, unchanged, split, resolved, restored, or
+cleaned, and key, line, split_from, keys, stages, undone, or backups as
+they apply; stages says what stages 2 and 3 are. A conflict error of mk
+env resolve adds keys, the keys that need --take, and stages.
 
 store list --json prints {"stores":[...]} with each store's id (its name),
 type, default, and connection details for Bitwarden. On success, store

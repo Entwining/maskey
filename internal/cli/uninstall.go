@@ -222,9 +222,12 @@ func removals(env *Env, service []agent.ServiceItem) []removal {
 		}
 	}
 	userData := filepath.Join(env.Home, "Library", "Application Support", env.App)
+	// mk env's backups of env files.
+	caches := filepath.Join(env.Home, "Library", "Caches", store.Service)
 	items := []removal{
 		activity,
 		removePath(userData, func() error { return os.RemoveAll(userData) }),
+		removePath(caches, func() error { return os.RemoveAll(caches) }),
 	}
 	for _, link := range skillLinks(env.Home) {
 		items = append(items, removeLink(link, skillSource(env.Executable)))

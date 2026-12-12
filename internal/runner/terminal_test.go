@@ -267,7 +267,7 @@ func TestTerminalNotGiven(t *testing.T) {
 		{"background", append([]string{"bg"}, command(t, "tty")...), []string{"terminals=true,false,false foreground=false"}},
 		{"control character", append([]string{"fg", "control"}, command(t, "tty")...), []string{
 			"terminals=true,false,false foreground=true",
-			"mk: a selected value contains a control character, so the command runs without a terminal of its own\r\n",
+			"mk: the command runs without a terminal of its own, so that its output is masked as written\r\n",
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {

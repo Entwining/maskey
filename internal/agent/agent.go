@@ -60,8 +60,8 @@ type request struct {
 	Accounts []string       `json:"accounts,omitempty"`
 	Value    []byte         `json:"value,omitempty"`
 	Details  *store.Details `json:"details,omitempty"`
-	// Via is what a read is for: run, or from the window reveal, copy, or
-	// edit.
+	// Via is what a read is for: run or env, or from the window reveal,
+	// copy, or edit.
 	Via string `json:"via,omitempty"`
 	// Window says the client is Maskey's window, acting for the person using
 	// it. Peers are the same executable, so the service takes its word.
@@ -82,12 +82,12 @@ func (r request) writes() bool { return r.Op != "stores" && keychain.Writes(r.Op
 // remote reports whether r is for a store other than iCloud Keychain.
 func (r request) remote() bool { return r.Store != "" && r.Store != stores.ICloud }
 
-// readPurpose reports whether the service performs a read for r.Via. Only
-// the window reveals, copies, or edits a value, and it reads iCloud Keychain
-// itself.
+// readPurpose reports whether the service performs a read for r.Via: mk
+// run's, or mk env's and mk set --from's. Only the window reveals, copies, or edits a
+// value, and it reads iCloud Keychain itself.
 func (r request) readPurpose() bool {
 	switch r.Via {
-	case "", "run":
+	case "", "run", "env":
 		return true
 	case "reveal", "copy", "edit":
 		return r.Window && r.remote()

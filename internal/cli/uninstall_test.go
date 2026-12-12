@@ -51,6 +51,9 @@ func TestUninstall(t *testing.T) {
 	}
 	// MyGo keeps the window's state in os.UserConfigDir()/<app name>.
 	writeFile(t, filepath.Join(config, "Maskey", "window-state.json"))
+	if outcome, _, stderr := h.run(t, "", "env", "set", filepath.Join(t.TempDir(), "settings"), "KEY", "--value", "synthetic"); outcome.Code != 0 {
+		t.Fatalf("env set: %+v %s", outcome, stderr)
+	}
 	// The user's own: a program beside mk, and a skill in place of the link.
 	other := filepath.Join(h.home, ".local", "bin", "other")
 	writeFile(t, other)
@@ -62,6 +65,7 @@ func TestUninstall(t *testing.T) {
 	want := strings.ReplaceAll(`absent   Maskey service
 removed  ~/Library/Logs/io.github.entwining.maskey
 removed  ~/Library/Application Support/Maskey
+removed  ~/Library/Caches/io.github.entwining.maskey
 kept     ~/.claude/skills/maskey
          not a link
 removed  ~/.agents/skills/maskey
@@ -91,7 +95,7 @@ Maskey.app is still at `+filepath.Dir(filepath.Dir(filepath.Dir(h.executable)))+
 	for _, item := range decode(t, stdout)["items"].([]any) {
 		statuses += item.(map[string]any)["status"].(string) + " "
 	}
-	if outcome.Code != 0 || stderr != "" || statuses != "absent absent absent kept absent absent " {
+	if outcome.Code != 0 || stderr != "" || statuses != "absent absent absent absent kept absent absent " {
 		t.Fatalf("second uninstall: %+v %s %s", outcome, stdout, stderr)
 	}
 }
@@ -277,6 +281,7 @@ var homePathFiles = map[string]string{
 	"internal/stores/config.go":          "the stores' configuration and snapshots, in the service's socket directory",
 	"internal/cli/setup.go":              "the skill and mk links",
 	"internal/cli/uninstall.go":          "MyGo's directory for the window",
+	"internal/cli/envsupport.go":         "mk env's backups of env files",
 }
 
 func TestHomePathFiles(t *testing.T) {

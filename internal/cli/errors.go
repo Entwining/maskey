@@ -46,6 +46,7 @@ var exitCodes = map[store.Kind]int{
 	store.KindPermissionDenied: 15,
 	store.KindRateLimited:      16,
 	store.KindRemote:           17,
+	kindNotIgnored:             18,
 }
 
 // exitCode is the exit status of a failure of kind. A kind without a status
@@ -103,6 +104,10 @@ func outputError() error {
 }
 
 func atArgument(err error, position int) error {
+	var h *hinted
+	if errors.As(err, &h) {
+		return withHint(atArgument(h.error, position), h.hint)
+	}
 	var e *store.Error
 	if !errors.As(err, &e) {
 		return err
@@ -160,6 +165,10 @@ type errorBody struct {
 	ExitCode int `json:"exit_code"`
 	*progress
 	Recovery string `json:"recovery,omitempty"`
+	// Keys and Stages are the keys mk env resolve needs a side for, and
+	// what each stage is.
+	Keys   []string          `json:"keys,omitempty"`
+	Stages map[string]string `json:"stages,omitempty"`
 }
 
 // report prints err on stderr and returns its exit status. Messages come
@@ -187,6 +196,10 @@ func report(env *Env, cmd *cobra.Command, err error) Outcome {
 	var batch *partial
 	if errors.As(err, &batch) {
 		body.progress = &batch.progress
+	}
+	var conflict *unresolved
+	if errors.As(err, &conflict) {
+		body.Keys, body.Stages = conflict.keys, conflict.stages
 	}
 	if jsonOutput(cmd) {
 		_ = writeJSON(env.Stderr, map[string]any{"error": body})

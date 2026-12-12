@@ -6,6 +6,10 @@ For an SSH Key entry, `mk run` reads the private key into its own process and gi
 
 Maskey reaches iCloud Keychain through Apple's `/usr/bin/python3`. Another program running as you under that interpreter can access the same items if it can reach the Keychain, bypassing Maskey's program access checks and activity record. A program running as you can also alter the record if it can write to the record's directory. Keychain items remain accessible after this Mac's first unlock since startup, so unattended jobs can use them while the screen is locked.
 
+## Env files
+
+A value `mk env set` writes into an env file is plaintext on disk, which any program that can read the file can obtain. Git ignoring the file only keeps it out of commits. Backups of the file's previous bytes are plaintext too, kept under `~/Library/Caches/io.github.entwining.maskey/env` until `mk env clean` removes them or a later `mk env` write, undo, or clean finds them older than 7 days. `mk run --mask-env` masks what the file held when the command started, except values shorter than 8 bytes and URLs that are only a scheme, host, and port; like all masking, it misses encoded values. `mk env list` shows a URL's scheme, host, and port.
+
 ## Bitwarden stores
 
 A Bitwarden access token has its machine account's permissions, which can extend to several projects. Limit the account to the project you intend to share. Selecting a project in Maskey limits the store, while Bitwarden enforces the account's permissions. Maskey keeps the token in a non-syncing Keychain item on this Mac and uses it from the Maskey service. The service encrypts entry names, values, and notes with the organization key before sending them to Bitwarden.
@@ -26,6 +30,6 @@ Bitwarden entry operations, including offline reads, and `mk grant` and `mk revo
 
 For ordinary iCloud entry operations, `mk` tries the Keychain directly where allowed. When it cannot write the activity record, it asks the service to perform and record those operations first. If the service is unavailable, direct iCloud access can still succeed, with a warning if the operation could not be recorded. Keep `~/Library/Logs/io.github.entwining.maskey` outside the sandbox's writable paths so sandboxed processes cannot rewrite or delete the record.
 
-Both peers verify the user ID and signed Maskey build before exchanging a request or value. The command and the masking of its output stay in the caller's sandbox.
+Both peers verify the user ID and signed Maskey build before exchanging a request or value. The command and the masking of its output stay in the caller's sandbox. So do `mk env`'s reads and writes: it writes a copy beside the file it changes, then renames it over the file, and saves backups under `~/Library/Caches/io.github.entwining.maskey`, so a sandbox needs to let it write both.
 
 For SSH Key entries, `mk run` creates a separate agent socket in a private directory under the system temporary directory, which you can set with `TMPDIR`. The sandbox must allow `mk` to create a Unix socket there and the command to connect to it. The socket lasts only for the run.

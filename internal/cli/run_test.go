@@ -60,7 +60,7 @@ func TestRun(t *testing.T) {
 		{[]string{"run", "app", ".app", "--", "/usr/bin/touch", marker}, 125, "invalid]: argument 2: a namespace starts with an ASCII letter or digit, followed by ASCII letters, digits, '.', '_' or '-'\n"},
 		{[]string{"run", "-", "--", "/usr/bin/touch", marker}, 125, "invalid]: argument 1: a namespace starts with"},
 		{[]string{"run", "app", "/usr/bin/touch", marker}, 125, "usage]: run needs -- before the command"},
-		{[]string{"run", "--", "/usr/bin/touch", marker}, 125, "usage]: run needs at least one namespace or entry before --"},
+		{[]string{"run", "--", "/usr/bin/touch", marker}, 125, "usage]: run needs at least one namespace or entry, or --mask-env, before --"},
 		{[]string{"run", "app", "--"}, 125, "usage]: run needs a command after --"},
 		{[]string{"run", "app", "--json", "--", "/usr/bin/touch", marker}, 125, "usage]: mk flags must precede the first selector"},
 		{[]string{"run", "-n", "app", "--", "/usr/bin/touch", marker}, 125, "usage]: run no longer accepts -n, --namespace, -e, or --entry"},

@@ -28,10 +28,11 @@ func activityCommand(env *Env) *cobra.Command {
 delete, grant, and revoke of an entry, its result, and the program that
 asked, with the programs that started it and its terminal. add is a new
 entry from mk set or the window, update is mk set replacing a value, edit
-is mk rename or a change saved in the window, read is mk run or the window
-showing, copying, or editing a value, and get is mk get. The record never
-holds values, notes, arguments, or environment variables, and mk activity
-never reads the Keychain.
+is mk rename or a change saved in the window, read is mk run, mk env set
+--entry, mk set --from comparing values, or the window showing, copying,
+or editing a value, and get is mk get. The record never holds values,
+notes, arguments, or environment variables, and mk activity never reads
+the Keychain.
 
 By default, mk groups the records by entry, operation, result, and caller,
 with a count and the latest time, newest first; ENTRY is

@@ -102,7 +102,8 @@ func setCommand(env *Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use: "set",
 		Annotations: map[string]string{usageAnnotation: `mk set [--store <name>] [--yes] [--json] <namespace>/<NAME>...
-mk set --stdin [--store <name>] [--json] <namespace>/<NAME>`},
+mk set --stdin [--store <name>] [--json] <namespace>/<NAME>
+mk set --from <source> [--key <KEY>] [--store <name>] [--yes] [--json] <namespace>/<NAME>...`},
 		SuggestFor: []string{"add", "put", "create"},
 		Short:      "Create entries or replace their values",
 		Long: `Create entries or replace their values. By default, type one value per
@@ -129,6 +130,12 @@ keep. Type y or yes and press Return to confirm, ignoring case; --yes
 skips the question. With --stdin, mk replaces without asking, and the
 result line says replaced.
 
+With --from, mk stores the value an env file, or a Git revision of one,
+assigns to NAME, or to --key for one entry. It compares an existing
+entry's value: an equal one is unchanged, and another one is replaced
+only with --yes or after the question on a terminal, else mk fails with
+exists. An existing entry of kind ssh counts as another value.
+
 Names are case-sensitive: github/github_token is a different entry
 from github/GITHUB_TOKEN, and mk run sets both. mk warns before creating an
 entry whose name differs only in case from an existing one; press
@@ -144,7 +151,8 @@ writing. It writes in order and stops at the first failure. Earlier
 writes remain. Replacing a value preserves its kind, notes, and program
 access. New entries start without program access.`,
 		Example: `  mk set aws/AWS_ACCESS_KEY_ID aws/AWS_SECRET_ACCESS_KEY
-  gh auth token | mk set --stdin github/GITHUB_TOKEN`,
+  gh auth token | mk set --stdin github/GITHUB_TOKEN
+  mk set --from .env.local stripe/STRIPE_KEY`,
 		Args:              countArgs("set needs at least one entry", 1, -1),
 		ValidArgsFunction: completeEntries(env, -1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -161,12 +169,26 @@ access. New entries start without program access.`,
 			}
 			fromStdin, _ := cmd.Flags().GetBool("stdin")
 			yes, _ := cmd.Flags().GetBool("yes")
+			fromFile := cmd.Flags().Changed("from")
+			terminal := term.IsTerminal(int(env.Stdin.Fd()))
 			switch {
+			case fromFile && fromStdin:
+				return usageError("set takes --from or --stdin, not both")
+			case cmd.Flags().Changed("key") && !fromFile:
+				return usageError("--key names a key of the --from source")
+			case cmd.Flags().Changed("key") && len(refs) > 1:
+				return withHint(usageError("set --key takes exactly one entry"), "without --key, each entry takes the key of its NAME")
 			case fromStdin && len(refs) > 1:
 				return withHint(usageError("set --stdin takes exactly one entry"), "usage: mk set --stdin [--store <name>] [--json] <namespace>/<NAME>")
-			case !fromStdin && !term.IsTerminal(int(env.Stdin.Fd())):
+			case !fromStdin && !fromFile && !terminal:
 				return withHint(usageError("standard input is not a terminal and set needs --stdin"),
 					"pipe one value to mk set --stdin <namespace>/<NAME>, or have the owner run mk set <namespace>/<NAME> in their terminal")
+			}
+			values := make([][]byte, len(refs))
+			if fromFile {
+				if values, err = fileValues(cmd, refs); err != nil {
+					return err
+				}
 			}
 			_, existing, attributes, err := env.store.Listing(cmd.Context())
 			if err != nil {
@@ -185,6 +207,17 @@ access. New entries start without program access.`,
 				if len(twins) > 0 {
 					warn(cmd, env, fmt.Sprintf("%s differs only in case from %s", ref, strings.Join(twins, " and ")),
 						"names are case-sensitive, so this creates a second entry; mk delete removes the one you do not need")
+				}
+			}
+			unchanged := map[store.Ref]bool{}
+			if fromFile {
+				if replacing, err = differing(cmd, env, refs, values, attributes, unchanged); err != nil {
+					return err
+				}
+				if len(replacing) > 0 && !yes && !terminal {
+					position := slices.Index(refs, replacing[0]) + 1
+					return withHint(atArgument(&store.Error{Kind: store.KindExists, Message: "the entry holds another value"}, position),
+						"add --yes to replace it, which the store does not keep")
 				}
 			}
 			// Asked before the first value is typed, so a declined answer
@@ -209,11 +242,12 @@ access. New entries start without program access.`,
 					return err
 				}
 			}
-			values := make([][]byte, len(refs))
 			for i, ref := range refs {
-				value, err := readValue(cmd.Context(), env, ref, i, len(refs), fromStdin)
-				if err != nil {
-					return err
+				value := values[i]
+				if !fromFile {
+					if value, err = readValue(cmd.Context(), env, ref, i, len(refs), fromStdin); err != nil {
+						return err
+					}
 				}
 				if err := store.ValidateValue(value); err != nil {
 					return atArgument(err, i+1)
@@ -231,7 +265,7 @@ access. New entries start without program access.`,
 						_, _, err = sshagent.Key(value)
 					}
 					switch {
-					case err != nil && fromStdin:
+					case err != nil && (fromStdin || fromFile):
 						return sshKeyError(ref, err, "store the private key itself, not its .pub file or a certificate before the key")
 					case err != nil:
 						return sshKeyError(ref, err, fmt.Sprintf("an SSH key has several lines, which the hidden prompt does not read; pipe it with mk set --stdin %s < <file>", ref))
@@ -250,10 +284,17 @@ access. New entries start without program access.`,
 				values[i] = value
 			}
 			return writeEach(cmd, env, refs, func(i int, ref store.Ref) (string, error) {
-				if _, existed := attributes[ref]; ask && !existed {
+				if unchanged[ref] {
+					return "unchanged", nil
+				}
+				if _, existed := attributes[ref]; (ask || fromFile) && !existed {
 					// Unconfirmed, so an entry created since the listing
 					// fails rather than being replaced.
-					return "created", env.store.Create(cmd.Context(), ref, values[i], store.Details{Kind: store.InferValueKind(ref.Name)})
+					err := env.store.Create(cmd.Context(), ref, values[i], store.Details{Kind: store.InferValueKind(ref.Name)})
+					if fromFile && store.IsKind(err, store.KindExists) {
+						err = withHint(err, "it was created after mk checked; run the command again to compare it")
+					}
+					return "created", err
 				}
 				created, err := env.store.Set(cmd.Context(), ref, values[i])
 				if created {
@@ -264,6 +305,8 @@ access. New entries start without program access.`,
 		},
 	}
 	cmd.Flags().Bool("stdin", false, "Read one value from standard input")
+	cmd.Flags().String("from", "", "Read each value from this env file or Git `<source>`")
+	cmd.Flags().String("key", "", "The `<KEY>` to read from the --from source, if not NAME")
 	cmd.Flags().BoolP("yes", "y", false, "Replace existing entries without asking")
 	addJSONFlag(cmd, "Write results or errors as JSON")
 	return cmd

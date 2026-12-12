@@ -29,6 +29,7 @@ Core commands:
   delete      Delete entries from their store, wherever it is used
   grant       Give entries program access for mk get
   revoke      Take program access away from entries
+  env         Read and edit env files without showing their values
   activity    Show which programs used entries on this Mac
 
 Setup commands:
@@ -72,8 +73,8 @@ func TestHelp(t *testing.T) {
 	}
 	_, set, _ := h.run(t, "", "set", "--help")
 	if _, viaHelp, _ := h.run(t, "", "help", "set"); viaHelp != set ||
-		!strings.HasPrefix(set, "Usage:\n  mk set [--store <name>] [--yes] [--json] <namespace>/<NAME>...\n  mk set --stdin [--store <name>] [--json] <namespace>/<NAME>\n\nCreate entries") ||
-		!strings.HasSuffix(set, "\n\nFlags:\n  -h, --help          Show help\n      --stdin         Read one value from standard input\n  -y, --yes           Replace existing entries without asking\n      --json          Write results or errors as JSON\n      --store <name>  Use the store with this <name> instead of the default\n") {
+		!strings.HasPrefix(set, "Usage:\n  mk set [--store <name>] [--yes] [--json] <namespace>/<NAME>...\n  mk set --stdin [--store <name>] [--json] <namespace>/<NAME>\n  mk set --from <source> [--key <KEY>] [--store <name>] [--yes] [--json] <namespace>/<NAME>...\n\nCreate entries") ||
+		!strings.HasSuffix(set, "\n\nFlags:\n  -h, --help           Show help\n      --stdin          Read one value from standard input\n      --from <source>  Read each value from this env file or Git <source>\n      --key <KEY>      The <KEY> to read from the --from source, if not NAME\n  -y, --yes            Replace existing entries without asking\n      --json           Write results or errors as JSON\n      --store <name>   Use the store with this <name> instead of the default\n") {
 		t.Errorf("set help %q, help set %q", set, viaHelp)
 	}
 	if _, skill, _ := h.run(t, "", "help", "skill"); !strings.Contains(skill, "\n\nCommands:\n  show     Print the skill\n  install  Link ") {
@@ -193,9 +194,9 @@ func TestHelpStyling(t *testing.T) {
 			t.Errorf("%q is not bold:\n%q", field, styled)
 		}
 	}
-	// 6 headings, 16 commands and 2 flags; nothing else is styled.
-	if n := strings.Count(styled, "\x1b[1m"); n != 24 {
-		t.Errorf("%d bold spans, want 24", n)
+	// 6 headings, 17 commands and 2 flags; nothing else is styled.
+	if n := strings.Count(styled, "\x1b[1m"); n != 25 {
+		t.Errorf("%d bold spans, want 25", n)
 	}
 	if plain := regexp.MustCompile("\x1b\\[[0-9;]*m").ReplaceAllString(styled, ""); plain != rootHelp {
 		t.Errorf("styled help without its styling:\n%s", plain)

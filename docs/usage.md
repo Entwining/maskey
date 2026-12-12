@@ -31,7 +31,7 @@ mk run github -- gh auth status
 
 Each selected entry sets a variable of the same name, replacing an inherited one. An explicit entry overrides namespace entries with that name. If two namespaces still supply the same name, or two distinct explicit entries have that name, `mk run` reports `conflict` before starting the command. Put `mk` flags before the first selector. The command starts without a shell, so use `sh -c '…'` for pipes or variable expansion in the child. Keep secret values out of command arguments.
 
-Interactive and full-screen programs can use a terminal when stdin and stdout are foreground terminals. Ctrl-Z suspends the command and `fg` resumes it. If stdin or stdout is not a foreground terminal, or an ordinary credential contains a control character, `mk run` uses pipes. Redirecting only stderr leaves the child's terminal available.
+Interactive and full-screen programs can use a terminal when stdin and stdout are foreground terminals. Ctrl-Z suspends the command and `fg` resumes it. If stdin or stdout is not a foreground terminal, or an ordinary credential or a value `--mask-env` masks contains a control character, `mk run` uses pipes. Redirecting only stderr leaves the child's terminal available.
 
 `mk --help` and `mk <command> --help` describe command syntax, flags, and examples. For scripts, `mk help exit-codes` describes error kinds, exit statuses, JSON output, and how to handle partial or uncertain writes.
 
@@ -57,6 +57,26 @@ mk run signing/SIGNING_SSH_KEY -- sh -c 'git -c gpg.format=ssh -c user.signingKe
 ```
 
 Select only the keys the command needs, since a server counts each offered key as an authentication attempt. An [`IdentityAgent` setting](https://man.openbsd.org/ssh_config#IdentityAgent) in `ssh_config` takes precedence over `SSH_AUTH_SOCK`; pass `ssh -o IdentityAgent=SSH_AUTH_SOCK`, or `git -c core.sshCommand='ssh -o IdentityAgent=SSH_AUTH_SOCK'`, to use Maskey's agent. Agent forwarding with `ssh -A` lends the agent to the remote host for the run, allowing it to request signatures too.
+
+## Env files
+
+`mk env` reads and edits env files, such as `.env.local`, without showing their values:
+
+```sh
+mk env list                                    # keys, set or empty, URL hosts, Git status
+mk env set .env.local STRIPE_KEY --entry stripe/STRIPE_KEY
+mk env set .env.local SESSION_SECRET --generate 32
+mk env diff .env.dev                           # keys changed since HEAD
+mk run --mask-env .env.local -- npm test       # mask the values a program loads itself
+```
+
+`mk env set` writes one key from one source: `--entry`, `--generate`, `--stdin`, `--from` another env file or Git revision, or `--value` for text that is not secret. A secret goes only into a file named `.env` or `.env.<suffix>` that Git ignores, or that is in no repository. If Git does not ignore an untracked file, `mk` fails with `not_ignored`; add the file to the exclude file `git rev-parse --git-path info/exclude` names, which stays on this Mac, and retry. If Git tracks the file, the secret would be published with it, so choose another file.
+
+Every write saves the file's previous bytes under `~/Library/Caches/io.github.entwining.maskey/env`, keeping the newest 5 per file. The next `mk env` write, undo, or clean removes backups older than 7 days. `mk env undo <file>` restores them and `mk env clean <file>` removes them.
+
+`mk set --from <file> <namespace>/<NAME>` stores a value an env file holds and leaves an entry that already holds it unchanged. An entry with another value is replaced only after you confirm on a terminal or pass `--yes`.
+
+`mk env resolve <file>` settles a merge or rebase conflict in an env file key by key from Git's stages. Stage 2 is HEAD in a merge and the branch being rebased onto in a rebase; stage 3 is the other side. When both changed a key, choose with `--take <KEY>=2` or `--take <KEY>=3`, then `git add` the file.
 
 ## Program access
 
