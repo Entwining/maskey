@@ -109,3 +109,5 @@ If a batch of writes stops, keep the writes reported as completed. Address the f
 - `network` means Bitwarden could not be reached. Retry the failed operation once online.
 - For `unauthenticated`, check the region and token when connecting a new store. For an existing store, replace its missing or refused token. For `permission_denied`, check the machine account's access to the project and the requested operation.
 - For `rate_limited` or `remote_error`, wait before retrying the failed operation.
+
+<!-- trial: docs-only check, not for merge -->
