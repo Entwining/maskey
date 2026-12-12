@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"slices"
@@ -107,16 +106,39 @@ host, or when loaders would read different hosts.`,
 				}
 			}
 			files := []fileFacts{}
+			var sources []source
+			var reals []string
+			resolver := new(envwrite.Resolver)
 			for _, arg := range args {
 				src, err := readSource(cmd.Context(), arg, false)
 				if err != nil {
 					return err
 				}
-				status, err := sourceStatus(cmd.Context(), src)
-				if err != nil {
-					return err
+				sources = append(sources, src)
+				if !src.revision && !src.missing {
+					real, err := resolvedBy(resolver, src.label)
+					if err != nil {
+						return err
+					}
+					reals = append(reals, real)
+				}
+			}
+			statuses, err := gitStatuses(cmd.Context(), reals)
+			if err != nil {
+				return err
+			}
+			for _, src := range sources {
+				status := "missing"
+				switch {
+				case src.revision:
+					status = "revision"
+				case !src.missing:
+					status, statuses = statuses[0], statuses[1:]
 				}
 				files = append(files, facts(src, status))
+			}
+			if jsonOutput(cmd) {
+				return writeResult(cmd, env, map[string]any{"files": files}, "")
 			}
 			var text strings.Builder
 			for _, f := range files {
@@ -166,22 +188,6 @@ func envFilesHere() ([]string, error) {
 		return nil, envError(store.KindNotFound, "the current directory has no file named .env or .env.*", "name the files to list, such as mk env list config/.env")
 	}
 	return names, nil
-}
-
-// sourceStatus is how Git sees src: tracked, ignored, untracked, or
-// outside any repository, or else revision or missing.
-func sourceStatus(ctx context.Context, src source) (string, error) {
-	switch {
-	case src.revision:
-		return "revision", nil
-	case src.missing:
-		return "missing", nil
-	}
-	real, err := resolved(src.label)
-	if err != nil {
-		return "", err
-	}
-	return gitStatus(ctx, real)
 }
 
 func facts(src source, status string) fileFacts {

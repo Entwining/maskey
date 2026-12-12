@@ -37,8 +37,10 @@ func TestParse(t *testing.T) {
 		{"A", "last", 9, 9},
 		{"G", "back", 11, 11},
 	}
-	if !slices.Equal(all, want) {
-		t.Fatalf("assignments = %+v", all)
+	for i := range max(len(all), len(want)) {
+		if i >= len(all) || i >= len(want) || all[i] != want[i] {
+			t.Fatalf("assignment %d differs; %d assignments", i, len(all))
+		}
 	}
 	wantProblems := []Problem{{1, ByteOrderMark}, {7, NotAssignment}, {8, NotAssignment}, {10, ConflictMarker}}
 	if !slices.Equal(f.Problems(), wantProblems) {
@@ -55,7 +57,7 @@ func TestParse(t *testing.T) {
 // No line of a key pasted without quotes, nor after a quote that never
 // closes or that loaders close on different lines, gives a key name.
 func TestParseHidesKeyMaterial(t *testing.T) {
-	for _, src := range []string{
+	for i, src := range []string{
 		"KEY=-----BEGIN PRIVATE KEY-----\nAbCd12==\nEfGh=34\n-----END PRIVATE KEY-----\nNEXT=1\n",
 		"-----BEGIN PRIVATE KEY-----\nAbCd12==\n\n-----END PRIVATE KEY-----\nNEXT=1\n",
 		"KEY=\"open\nAbCd12==\n",
@@ -67,14 +69,14 @@ func TestParseHidesKeyMaterial(t *testing.T) {
 	} {
 		for _, a := range Parse([]byte(src)).Assignments() {
 			if a.Key != "KEY" && a.Key != "NEXT" {
-				t.Fatalf("%q gives the key name %q", src, a.Key)
+				t.Fatalf("case %d gives another key name", i)
 			}
 		}
 	}
 }
 
 func TestReadings(t *testing.T) {
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		src, value string
 		alternates []string
 	}{
@@ -89,14 +91,14 @@ func TestReadings(t *testing.T) {
 	} {
 		a, ok := Parse([]byte(tc.src)).Lookup("K")
 		if !ok {
-			t.Fatalf("%s: no assignment", tc.src)
+			t.Fatalf("case %d: no assignment", i)
 		}
 		var alternates []string
 		for _, r := range a.Alternates {
 			alternates = append(alternates, string(r))
 		}
 		if string(a.Value) != tc.value || !slices.Equal(alternates, tc.alternates) {
-			t.Fatalf("%s: value %q, alternates %q", tc.src, a.Value, alternates)
+			t.Fatalf("case %d: value equal %v, %d alternates for %d", i, string(a.Value) == tc.value, len(alternates), len(tc.alternates))
 		}
 	}
 }
@@ -123,7 +125,7 @@ func TestSet(t *testing.T) {
 	} {
 		out, change, err := Parse([]byte(tc.src)).Set("K", []byte(tc.value))
 		if err != nil || string(out) != tc.want || change.Action != tc.action || change.Line != tc.line || !slices.Equal(change.Others, tc.others) {
-			t.Fatalf("%s: %q %+v %v", tc.name, out, change, err)
+			t.Fatalf("%s: output equal %v, %+v %v", tc.name, string(out) == tc.want, change, err)
 		}
 	}
 	if _, _, err := Parse([]byte("K=\"open\n")).Set("K", []byte("v")); !errors.Is(err, ErrNotEditable) {
@@ -137,24 +139,24 @@ func TestSet(t *testing.T) {
 func TestUnset(t *testing.T) {
 	out, _, err := Parse([]byte("A=-----BEGIN KEY-----\nAbCd12==\n-----END KEY-----\nB=2\n")).Unset("A")
 	if err != nil || string(out) != "B=2\n" {
-		t.Fatalf("unset of a key pasted without quotes: %q %v", out, err)
+		t.Fatalf("unset of a key pasted without quotes: %v", err)
 	}
 	out, changes, err := Parse([]byte("A=1\n# c\nB=2\nA=3\n")).Unset("A", "Z")
 	want := []Change{{Key: "A", Action: Removed, Line: 4}, {Key: "Z", Action: Unchanged}}
 	if err != nil || string(out) != "# c\nB=2\n" || !slices.EqualFunc(changes, want, func(a, b Change) bool { return a.Key == b.Key && a.Action == b.Action && a.Line == b.Line }) {
-		t.Fatalf("%q %+v %v", out, changes, err)
+		t.Fatalf("output equal %v, %+v %v", string(out) == "# c\nB=2\n", changes, err)
 	}
 }
 
 func TestSplit(t *testing.T) {
-	for _, tc := range []struct{ src, want, from string }{
+	for i, tc := range []struct{ src, want, from string }{
 		{"A=1\nC=fooB=bar\n", "A=1\nC=foo\nB=bar\n", "C"},
 		{"C=\"q\"B=bar", "C=\"q\"\nB=bar", "C"},
 		{"C=x\r\nD=yB=z\r\n", "C=x\r\nD=y\r\nB=z\r\n", "D"},
 	} {
 		out, change, err := Parse([]byte(tc.src)).Split("B")
 		if err != nil || string(out) != tc.want || change.From != tc.from || change.Action != Split {
-			t.Fatalf("%q: %q %+v %v", tc.src, out, change, err)
+			t.Fatalf("case %d: output equal %v, %+v %v", i, string(out) == tc.want, change, err)
 		}
 	}
 	if _, _, err := Parse([]byte("B=1\nC=\"B=2\"\n")).Split("B"); !errors.Is(err, ErrNoKey) {
@@ -166,7 +168,7 @@ func TestSplit(t *testing.T) {
 }
 
 func TestOrigin(t *testing.T) {
-	for _, tc := range []struct{ src, want string }{
+	for i, tc := range []struct{ src, want string }{
 		{"K=postgres://user:pw@db.example.test:5432/app", "postgres://db.example.test:5432"},
 		{"K=https://api.example.test # prod", "https://api.example.test"},
 		{"K=http://[::1]:8080/", "http://[::1]:8080"},
@@ -186,7 +188,7 @@ func TestOrigin(t *testing.T) {
 		a, _ := Parse([]byte(tc.src)).Lookup("K")
 		got, ok := Origin(a)
 		if got != tc.want || ok != (tc.want != "") {
-			t.Fatalf("%s: %q %v", tc.src, got, ok)
+			t.Fatalf("case %d: origin %q %v", i, got, ok)
 		}
 	}
 }
@@ -199,14 +201,14 @@ func TestMasks(t *testing.T) {
 		"CUT=abcdefgh#ijklmnop\n"
 	masks := Masks(Parse([]byte(src)))
 	has := func(s string) bool { return slices.ContainsFunc(masks, func(m []byte) bool { return string(m) == s }) }
-	for _, s := range []string{"12345678", "postgres://user:p%40ss-word@db.example.test/app", "p%40ss-word", "p@ss-word", "abcdefgh#ijklmnop", "abcdefgh"} {
+	for i, s := range []string{"12345678", "postgres://user:p%40ss-word@db.example.test/app", "p%40ss-word", "p@ss-word", "abcdefgh#ijklmnop", "abcdefgh"} {
 		if !has(s) {
-			t.Fatalf("%q is not masked", s)
+			t.Fatalf("reading %d is not masked", i)
 		}
 	}
-	for _, s := range []string{"1234567", "https://api.example.test/"} {
+	for i, s := range []string{"1234567", "https://api.example.test/"} {
 		if has(s) {
-			t.Fatalf("%q is masked", s)
+			t.Fatalf("visible reading %d is masked", i)
 		}
 	}
 }
@@ -231,10 +233,10 @@ func TestMasksFollowEveryLoader(t *testing.T) {
 		"OPEN='unterminated-value\n" +
 		"AFTER=after-the-quote\n"
 	masks := Masks(Parse([]byte(src)))
-	for _, s := range []string{"synthetic\tvalue", "quoted-key-value", "colon-separated-value", "py'\ncontinued-value", "node-reads-this", "line\nnext\\rrest",
+	for i, s := range []string{"synthetic\tvalue", "quoted-key-value", "colon-separated-value", "py'\ncontinued-value", "node-reads-this", "line\nnext\\rrest",
 		"#hash-start-value", "digit-colon-value", "backtick-inner-value", "quoted-key-inner-value", "pem-inner-value", "unterminated-value", "'unterminated-value", "after-the-quote"} {
 		if !slices.ContainsFunc(masks, func(m []byte) bool { return string(m) == s }) {
-			t.Errorf("%q is not masked", s)
+			t.Errorf("reading %d is not masked", i)
 		}
 	}
 }
@@ -267,7 +269,7 @@ func TestMerge(t *testing.T) {
 	out, report, err := Merge(base, ours, theirs, map[string]Side{"C": Theirs})
 	want := "# shared\nA=2\nB='3'\nC=theirs\nN=added\nO=new\n"
 	if err != nil || string(out) != want {
-		t.Fatalf("%q %v", out, err)
+		t.Fatalf("the merge differs: %v", err)
 	}
 	var from []string
 	for _, k := range report.Keys {
@@ -281,6 +283,11 @@ func TestMerge(t *testing.T) {
 	if _, report, err := Merge(Parse(nil), Parse([]byte("K=1\n")), Parse([]byte("K=2\n# note\n")), nil); !errors.Is(err, ErrUnresolved) || report.Unresolved[0] != "K" {
 		t.Fatalf("%+v %v", report, err)
 	}
+	// Keys theirs added one after another stay together.
+	out, _, err = Merge(Parse([]byte("A=1\n")), Parse([]byte("A=1\nO=1\n")), Parse([]byte("A=1\nN1=x\nN2=y\n")), nil)
+	if err != nil || string(out) != "A=1\nN1=x\nN2=y\nO=1\n" {
+		t.Fatalf("keys added together were split: %v", err)
+	}
 	_, report, err = Merge(Parse([]byte("A=1\nB=1\n")), Parse([]byte("A=1\nB=2\n")), Parse([]byte("A=1 # note\nB=1\n")), nil)
 	if err != nil || !report.CommentsIgnored {
 		t.Fatalf("a comment stage 3 added after a value is not reported: %+v %v", report, err)
@@ -291,7 +298,7 @@ func TestMerge(t *testing.T) {
 	}
 	out, report, err = Merge(Parse(nil), Parse([]byte("K=1")), Parse([]byte("# note\nK=1\nN=2")), nil)
 	if err != nil || !bytes.Equal(out, []byte("K=1\nN=2\n")) || !report.CommentsIgnored {
-		t.Fatalf("%q %+v %v", out, report, err)
+		t.Fatalf("output equal %v, %+v %v", bytes.Equal(out, []byte("K=1\nN=2\n")), report, err)
 	}
 }
 
@@ -345,5 +352,106 @@ func TestMergeChecksItsResult(t *testing.T) {
 	theirs = Parse([]byte("A=\"v\\\\\"\nZ=1\n"))
 	if out, _, err := Merge(base, ours, theirs, nil); !errors.Is(err, ErrNotEditable) || out != nil {
 		t.Fatalf("the last key: %v", err)
+	}
+}
+
+func hasReading(a Assignment, s string) bool {
+	return string(a.Value) == s || slices.ContainsFunc(a.Alternates, func(r []byte) bool { return string(r) == s })
+}
+
+// motdotla/dotenv reads a quote past a line ending or a Unicode space after
+// the =; python-dotenv a quote past a Unicode space. The lines it takes are
+// part of the statement, and none gives a key name.
+func TestQuoteAfterSpace(t *testing.T) {
+	f := Parse([]byte("K=\n\"line one\nINNER=x\"\nNEXT=1\n"))
+	k, _ := f.Lookup("K")
+	if _, inner := f.Lookup("INNER"); inner || k.End != 3 || !hasReading(k, "line one\nINNER=x") {
+		t.Fatalf("a quote on the line after the =: end %d, inner key %v, quoted reading %v", k.End, inner, hasReading(k, "line one\nINNER=x"))
+	}
+	if !slices.Equal(f.Problems(), []Problem{{2, NotAssignment}, {3, NotAssignment}}) {
+		t.Fatalf("problems = %+v", f.Problems())
+	}
+	if out, _, err := f.Set("K", []byte("v")); err != nil || string(out) != "K=v\nNEXT=1\n" {
+		t.Fatalf("set did not replace the quoted lines: %v", err)
+	}
+	if out, _, err := f.Unset("K"); err != nil || string(out) != "NEXT=1\n" {
+		t.Fatalf("unset did not remove the quoted lines: %v", err)
+	}
+	if !slices.ContainsFunc(Masks(f), func(m []byte) bool { return string(m) == "line one\nINNER=x" }) {
+		t.Fatal("the quoted reading is not masked")
+	}
+
+	f = Parse([]byte("K=\u00a0\"synthetic-value\" # c\n"))
+	if k, _ := f.Lookup("K"); !hasReading(k, "synthetic-value") {
+		t.Fatal("a quote after a no-break space has no quoted reading")
+	}
+	if k, _ := Parse([]byte("K=\u00a0\"synthetic-value\"\u00a0\n")).Lookup("K"); !hasReading(k, "synthetic-value") {
+		t.Fatal("a quote a no-break space follows has no quoted reading")
+	}
+	if out, _, err := f.Set("K", []byte("v")); err != nil || string(out) != "K=v # c\n" {
+		t.Fatalf("set left part of a quote after a no-break space: %v", err)
+	}
+
+	// A quote that more than a comment follows is not a value for dotenv.
+	f = Parse([]byte("K=\n'Q'=v\n"))
+	if k, _ := f.Lookup("K"); k.End != 1 || len(k.Alternates) > 0 {
+		t.Fatalf("a quoted key on the next line was read as a value: end %d", k.End)
+	}
+}
+
+// Loaders read a lone CR as a line ending, and a backquoted value that spans
+// lines as an unquoted first line too.
+func TestLineEndings(t *testing.T) {
+	f := Parse([]byte("A=1\rB=two\r"))
+	b, _ := f.Lookup("B")
+	if len(f.Assignments()) != 2 || b.Line != 2 || string(b.Value) != "two" {
+		t.Fatalf("CR-only lines: %d assignments, B on line %d", len(f.Assignments()), b.Line)
+	}
+	out, change, err := f.Set("C", []byte("v"))
+	if err != nil || string(out) != "A=1\rB=two\rC=v\r" || change.Line != 3 {
+		t.Fatalf("an append to a CR-only file: line %d, %v", change.Line, err)
+	}
+	k, _ := Parse([]byte("K=\"ab\rcd\"\nN=1\n")).Lookup("K")
+	if string(k.Value) != "ab\ncd" || !hasReading(k, "ab\rcd") || k.End != 2 {
+		t.Fatalf("a lone CR in a quoted value: end %d", k.End)
+	}
+	// Node removes every CR first.
+	masks := Masks(Parse([]byte("A=synthetic\rpart-one\nB=\"synthetic\rpart-two\"\n")))
+	for _, s := range []string{"syntheticpart-one", "syntheticpart-two"} {
+		if !slices.ContainsFunc(masks, func(m []byte) bool { return string(m) == s }) {
+			t.Error("Node's reading of a value with a lone CR is not masked")
+		}
+	}
+	k, _ = Parse([]byte("K=`first\nsecond`\n")).Lookup("K")
+	if !hasReading(k, "`first") {
+		t.Fatal("a backquoted value over two lines has no unquoted reading")
+	}
+}
+
+func TestPastedWithoutEnd(t *testing.T) {
+	k, _ := Parse([]byte("K=-----BEGIN KEY-----\nbody\n")).Lookup("K")
+	if !k.Pasted() {
+		t.Fatal("a PEM block without an END line is not pasted")
+	}
+	if k, _ := Parse([]byte("K=\"-----BEGIN KEY-----\nbody\"\n")).Lookup("K"); k.Pasted() {
+		t.Fatal("a quoted PEM block is pasted")
+	}
+}
+
+// A changed key's comment or an assignment it overrides counts as another
+// line that changed.
+func TestDiffShapeOfChangedKey(t *testing.T) {
+	for i, tc := range []struct {
+		from, to string
+		other    bool
+	}{
+		{"A=1\n", "A=2\n", false},
+		{"A='1'\n", "A=2\n", false},
+		{"A=1 # old\n", "A=2 # new\n", true},
+		{"A=0\nA=1\n", "A=5\nA=2\n", true},
+	} {
+		if Diff(Parse([]byte(tc.from)), Parse([]byte(tc.to))).OtherLinesDiffer != tc.other {
+			t.Errorf("case %d: other lines differ is not %v", i, tc.other)
+		}
 	}
 }

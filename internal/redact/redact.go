@@ -18,7 +18,7 @@ import (
 // on.
 type Writer struct {
 	w      io.Writer
-	values []value
+	values *matcher
 	marker []byte
 	// pending holds bytes not yet decided: a trailing part of the stream
 	// that is a proper prefix of some value.
@@ -32,40 +32,21 @@ type Writer struct {
 	err     error
 }
 
-type value struct {
-	bytes []byte
-	// border[i] is the length of the longest proper prefix of bytes[:i+1]
-	// that is also its suffix (the Knuth-Morris-Pratt failure function).
-	border []int
-}
-
 // NewWriter returns a Writer that passes masked output to w. Values must be
 // nonempty and free of NUL bytes.
 func NewWriter(w io.Writer, values [][]byte) (*Writer, error) {
 	var unique [][]byte
+	seen := map[string]bool{}
 	for _, v := range values {
 		if len(v) == 0 || bytes.IndexByte(v, 0) >= 0 {
 			return nil, errors.New("a protected value is empty or contains a NUL byte")
 		}
-		if !slices.ContainsFunc(unique, func(u []byte) bool { return bytes.Equal(u, v) }) {
+		if !seen[string(v)] {
+			seen[string(v)] = true
 			unique = append(unique, v)
 		}
 	}
-	r := &Writer{w: w, marker: Marker(unique)}
-	for _, v := range unique {
-		border := make([]int, len(v))
-		for i, k := 1, 0; i < len(v); i++ {
-			for k > 0 && v[i] != v[k] {
-				k = border[k-1]
-			}
-			if v[i] == v[k] {
-				k++
-			}
-			border[i] = k
-		}
-		r.values = append(r.values, value{bytes: v, border: border})
-	}
-	return r, nil
+	return &Writer{w: w, values: newMatcher(unique), marker: Marker(unique)}, nil
 }
 
 // ForOutput starts an independent stream with the same masking rules.
@@ -110,35 +91,25 @@ func (w *Writer) process(p []byte, final bool) error {
 	if len(w.pending) > 0 {
 		buf = append(w.pending, p...)
 	}
+	// ends[i] is where the longest occurrence that starts at i ends. Kept
+	// nil when nothing needs masking, so that output can reuse buf without
+	// a copy.
+	var ends []int
+	if w.covered > 0 {
+		ends = make([]int, len(buf))
+	}
+	state := w.values.scan(buf, func(start, end int) {
+		if ends == nil {
+			ends = make([]int, len(buf))
+		}
+		ends[start] = max(ends[start], end)
+	})
 	// An occurrence starting before decided would otherwise leave a longer
 	// value prefix at the end of buf, so every such occurrence lies within
 	// buf and the coverage of the bytes before decided is complete.
 	decided := len(buf)
 	if !final {
-		for _, v := range w.values {
-			decided = min(decided, len(buf)-v.openPrefix(buf))
-		}
-	}
-
-	// Keep ends nil when no bytes before decided need masking, so that
-	// output can reuse buf without a copy.
-	var ends []int
-	if w.covered > 0 {
-		ends = make([]int, decided)
-	}
-	for _, v := range w.values {
-		for start := 0; start < decided; {
-			i := bytes.Index(buf[start:], v.bytes)
-			if i < 0 || start+i >= decided {
-				break
-			}
-			if ends == nil {
-				ends = make([]int, decided)
-			}
-			at := start + i
-			ends[at] = max(ends[at], at+len(v.bytes))
-			start = at + 1
-		}
+		decided -= w.values.open(state)
 	}
 
 	var out []byte
@@ -174,18 +145,97 @@ func (w *Writer) process(p []byte, final bool) error {
 	return nil
 }
 
-// openPrefix returns the length of the longest suffix of buf that is a
-// proper prefix of v.
-func (v value) openPrefix(buf []byte) int {
-	// Scanning fewer bytes than the value keeps k below its length.
-	k := 0
-	for _, b := range buf[max(len(buf)-len(v.bytes)+1, 0):] {
-		for k > 0 && v.bytes[k] != b {
-			k = v.border[k-1]
+// matcher finds every value at once (Aho-Corasick), so that masking many
+// values costs about as much per byte as masking one.
+type matcher struct {
+	nodes []node
+	// root is the root's transition for every byte.
+	root [256]int32
+}
+
+// node is a prefix of some value. Its children follow in keys and next.
+type node struct {
+	keys []byte
+	next []int32
+	// fail is the longest proper suffix of the node's prefix that is a node.
+	fail int32
+	// match is the length of the longest value that ends the prefix, and
+	// open the length of the longest suffix of it that is a proper prefix
+	// of some value: a node with children.
+	match, open int
+	depth       int
+}
+
+func newMatcher(values [][]byte) *matcher {
+	m := &matcher{nodes: []node{{}}}
+	for _, v := range values {
+		s := int32(0)
+		for _, b := range v {
+			n := &m.nodes[s]
+			if i := bytes.IndexByte(n.keys, b); i >= 0 {
+				s = n.next[i]
+				continue
+			}
+			child := int32(len(m.nodes))
+			n.keys, n.next = append(n.keys, b), append(n.next, child)
+			m.nodes = append(m.nodes, node{depth: m.nodes[s].depth + 1})
+			s = child
 		}
-		if v.bytes[k] == b {
-			k++
+		m.nodes[s].match = len(v)
+	}
+	for i, b := range m.nodes[0].keys {
+		m.root[b] = m.nodes[0].next[i]
+	}
+	// Breadth first, so that a node's fail is complete before its children's.
+	queue := []int32{0}
+	for len(queue) > 0 {
+		s := queue[0]
+		queue = queue[1:]
+		n := &m.nodes[s]
+		if s != 0 {
+			fail := &m.nodes[n.fail]
+			n.match = max(n.match, fail.match)
+			n.open = fail.open
+			if len(n.keys) > 0 {
+				n.open = n.depth
+			}
+		}
+		for i, b := range n.keys {
+			child := n.next[i]
+			if s != 0 {
+				m.nodes[child].fail = m.step(n.fail, b)
+			}
+			queue = append(queue, child)
 		}
 	}
-	return k
+	return m
 }
+
+// step is the node after s and b: the longest suffix of s's prefix and b
+// that is a node.
+func (m *matcher) step(s int32, b byte) int32 {
+	for s != 0 {
+		n := &m.nodes[s]
+		if i := bytes.IndexByte(n.keys, b); i >= 0 {
+			return n.next[i]
+		}
+		s = n.fail
+	}
+	return m.root[b]
+}
+
+// scan calls found with the start and end of the longest occurrence that
+// ends at each position of buf, and returns the node buf ends in.
+func (m *matcher) scan(buf []byte, found func(start, end int)) int32 {
+	s := int32(0)
+	for i, b := range buf {
+		if s = m.step(s, b); m.nodes[s].match > 0 {
+			found(i+1-m.nodes[s].match, i+1)
+		}
+	}
+	return s
+}
+
+// open is the length of the longest suffix of what ended in s that is a
+// proper prefix of some value.
+func (m *matcher) open(s int32) int { return m.nodes[s].open }

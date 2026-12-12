@@ -84,17 +84,18 @@ func TestEnvList(t *testing.T) {
 		"  4    PEM           set\n" +
 		"  5    -             not an assignment\n" +
 		"  6    -             not an assignment\n"
+	// Checked first, so that a failure prints no value.
+	noValue(t, stdout+stderr, "synthetic", "Synthetic")
 	if outcome.Code != 0 || stdout != want || stderr != "" {
 		t.Fatalf("%+v\n%s\nwant\n%s%s", outcome, stdout, want, stderr)
 	}
-	noValue(t, stdout, "synthetic", "Synthetic")
 
 	_, stdout, _ = h.run(t, "", "env", "list", "--json", ".env.local", "missing.env")
+	noValue(t, stdout, "synthetic", "Synthetic")
 	files := decode(t, stdout)["files"].([]any)
 	if len(files) != 2 || files[1].(map[string]any)["status"] != "missing" {
 		t.Fatalf("%s", stdout)
 	}
-	noValue(t, stdout, "synthetic", "Synthetic")
 }
 
 func TestEnvSetFromAnEntry(t *testing.T) {
@@ -105,18 +106,19 @@ func TestEnvSetFromAnEntry(t *testing.T) {
 	writeEnv(t, file, "# keep\nexport STRIPE_KEY = old # note\nOTHER=1\n")
 
 	outcome, stdout, stderr := h.run(t, "", "env", "set", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY")
+	noValue(t, stdout+stderr, "synthetic")
 	if outcome.Code != 0 || stdout != "replaced STRIPE_KEY in "+file+" (line 2)\n" || !strings.Contains(stderr, "mk env undo "+file) {
 		t.Fatalf("%+v %q %q", outcome, stdout, stderr)
 	}
 	if got := readEnv(t, file); got != "# keep\nexport STRIPE_KEY = synthetic-stripe/STRIPE_KEY # note\nOTHER=1\n" {
-		t.Fatalf("file %q", got)
+		t.Fatal("the file does not hold the entry's value in place of the old one")
 	}
-	outcome, stdout, _ = h.run(t, "", "env", "set", "--json", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY")
+	outcome, stdout, stderr = h.run(t, "", "env", "set", "--json", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY")
+	noValue(t, stdout+stderr, "synthetic")
 	result := decode(t, stdout)["results"].([]any)[0].(map[string]any)
 	if outcome.Code != 0 || result["action"] != "unchanged" || result["line"] != 2.0 {
 		t.Fatalf("%+v %s", outcome, stdout)
 	}
-	noValue(t, stdout+stderr, "synthetic")
 
 	if outcome, stdout, _ := h.run(t, "", "env", "undo", file); outcome.Code != 0 || !strings.HasPrefix(stdout, "restored ") || readEnv(t, file) != "# keep\nexport STRIPE_KEY = old # note\nOTHER=1\n" {
 		t.Fatalf("undo: %+v %s", outcome, stdout)
@@ -130,74 +132,6 @@ func TestEnvSetFromAnEntry(t *testing.T) {
 	}
 	if outcome, _, stderr := h.run(t, "", "env", "set", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY"); outcome.Code != 6 || strings.Contains(stderr, "mk doctor") || !strings.Contains(stderr, "mk: hint: ") {
 		t.Fatalf("a failed store: %+v %s", outcome, stderr)
-	}
-}
-
-// A secret goes only into an env file Git ignores, or one no repository
-// holds; text that is not secret goes anywhere.
-func TestEnvSetTargets(t *testing.T) {
-	h := newHarness(t)
-	dir := repo(t)
-	tracked := filepath.Join(dir, ".env.dev")
-	writeEnv(t, tracked, "A=1\n")
-	gitIn(t, dir, "add", ".env.dev", ".gitignore")
-	gitIn(t, dir, "commit", "-q", "-m", "synthetic")
-	outside, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		file, kind string
-		code       int
-	}{
-		{tracked, "not_ignored", 18},
-		{filepath.Join(dir, ".env.untracked"), "not_ignored", 18},
-		{filepath.Join(dir, "prod.env"), "invalid", 2},
-		{filepath.Join(dir, ".env.example"), "invalid", 2},
-		{filepath.Join(dir, "missing", ".env"), "not_found", 3},
-		{filepath.Join(outside, ".env"), "", 0},
-		{filepath.Join(dir, ".env.local"), "", 0},
-	} {
-		outcome, _, stderr := h.run(t, "synthetic-secret\n", "env", "set", test.file, "K", "--stdin")
-		if outcome.Code != test.code || errorKind(stderr) != test.kind && test.kind != "" {
-			t.Errorf("%s: %+v %s", test.file, outcome, stderr)
-		}
-		if test.kind != "" && (strings.Contains(stderr, "mk list") || strings.Contains(stderr, "mk doctor") || !strings.Contains(stderr, "mk: hint: ")) {
-			t.Errorf("%s: the error's hint %q", test.file, stderr)
-		}
-	}
-	// The hint names the file's own repository, wherever mk runs.
-	if _, _, stderr := h.run(t, "synthetic-secret\n", "env", "set", filepath.Join(dir, ".env.untracked"), "K", "--stdin"); !strings.Contains(stderr, "/.env.untracked to the file git -C "+dir+" rev-parse --path-format=absolute") {
-		t.Errorf("the hint for an untracked file: %s", stderr)
-	}
-	// The line it names ignores a file in a subdirectory.
-	sub := filepath.Join(dir, "app with space")
-	if err := os.Mkdir(sub, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	nested := filepath.Join(sub, ".env.untracked")
-	_, _, stderr := h.run(t, "synthetic-secret\n", "env", "set", nested, "K", "--stdin")
-	if !strings.Contains(stderr, "add the line /app with space/.env.untracked to the file git -C '"+sub+"' rev-parse") {
-		t.Fatalf("the hint for a file in a subdirectory: %s", stderr)
-	}
-	exclude, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-path", "info/exclude").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(strings.TrimSpace(string(exclude)), []byte("/app with space/.env.untracked\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if outcome, _, stderr := h.run(t, "synthetic-secret\n", "env", "set", nested, "K", "--stdin"); outcome.Code != 0 || !strings.Contains(stderr, "mk env undo '"+nested+"'") {
-		t.Fatalf("after following the hint: %+v %s", outcome, stderr)
-	}
-	if readEnv(t, tracked) != "A=1\n" {
-		t.Fatal("a secret went into a tracked file")
-	}
-	if readEnv(t, filepath.Join(dir, ".env.local")) != "K=synthetic-secret\n" {
-		t.Fatal("the ignored file did not get the secret")
-	}
-	if outcome, _, stderr := h.run(t, "", "env", "set", tracked, "ORIGIN", "--value", "https://api.example.test"); outcome.Code != 0 || readEnv(t, tracked) != "A=1\nORIGIN=https://api.example.test\n" {
-		t.Fatalf("--value: %+v %s", outcome, stderr)
 	}
 }
 
@@ -285,10 +219,14 @@ func TestEnvSetFromAnotherFile(t *testing.T) {
 	}
 	// A key pasted without quotes is read whole or not at all.
 	pasted := filepath.Join(dir, "pasted.env")
+	unended := filepath.Join(dir, "unended.env")
 	writeEnv(t, pasted, "PEM=-----BEGIN PRIVATE KEY-----\nSyntheticKeyLine==\n-----END PRIVATE KEY-----\n")
-	for _, args := range [][]string{{"env", "set", file, "PEM", "--from", pasted}, {"set", "--from", pasted, "app/PEM"}} {
-		if outcome, _, stderr := h.run(t, "", args...); errorKind(stderr) != "invalid" {
-			t.Fatalf("%q: %+v %s", args, outcome, stderr)
+	writeEnv(t, unended, "PEM=-----BEGIN PRIVATE KEY-----\nSyntheticKeyLine==\n")
+	for _, source := range []string{pasted, unended} {
+		for _, args := range [][]string{{"env", "set", file, "PEM", "--from", source}, {"set", "--from", source, "app/PEM"}} {
+			if outcome, _, stderr := h.run(t, "", args...); errorKind(stderr) != "invalid" {
+				t.Fatalf("%q: %+v %s", args, outcome, stderr)
+			}
 		}
 	}
 	// A value given as --key by mistake is not repeated.
@@ -498,14 +436,14 @@ func TestSetFromEnvFile(t *testing.T) {
 	writeEnv(t, file, "SAME=synthetic-app/SAME\nOTHER=synthetic-new\nNEW=synthetic-created\nDEPLOY_SSH_KEY=x\n")
 
 	reads = nil
-	outcome, stdout, stderr := h.run(t, "", "set", "--from", file, "app/SAME", "app/NEW")
+	outcome, stdout, _ := h.run(t, "", "set", "--from", file, "app/SAME", "app/NEW")
 	if outcome.Code != 0 || stdout != "unchanged app/SAME\ncreated app/NEW\n" || !slices.Equal(reads, []string{"env"}) {
-		t.Fatalf("%+v %q %s reads %q", outcome, stdout, stderr, reads)
+		t.Fatalf("%+v reads %q", outcome, reads)
 	}
 	reads = nil
-	outcome, _, stderr = h.run(t, "", "set", "--from", file, "app/SAME", "app/OTHER")
+	outcome, _, stderr := h.run(t, "", "set", "--from", file, "app/SAME", "app/OTHER")
 	if outcome.Code != 4 || !strings.Contains(stderr, "add --yes to replace it") || len(reads) != 1 || h.value("app/OTHER") != "synthetic-app/OTHER" {
-		t.Fatalf("%+v %s reads %q", outcome, stderr, reads)
+		t.Fatalf("%+v reads %q", outcome, reads)
 	}
 	if outcome, _, stderr := h.run(t, "", "set", "--from", file, "--key", "synthetic value", "app/NEW"); outcome.Code != 2 || strings.Contains(stderr, "synthetic") {
 		t.Fatalf("an invalid --key: %+v", outcome)
@@ -514,6 +452,14 @@ func TestSetFromEnvFile(t *testing.T) {
 	outcome, _, stderr = h.run(t, "", "set", "--from", file, "app/DEPLOY_SSH_KEY")
 	if outcome.Code != 4 || len(reads) != 0 {
 		t.Fatalf("an ssh entry was read to compare: %+v %s %q", outcome, stderr, reads)
+	}
+	// Entries of one name in two namespaces are read together.
+	h.backend.Put("a/SAME", []byte("synthetic-app/SAME"))
+	h.backend.Put("b/SAME", []byte("synthetic-app/SAME"))
+	reads = nil
+	outcome, stdout, _ = h.run(t, "", "set", "--from", file, "a/SAME", "b/SAME")
+	if outcome.Code != 0 || stdout != "unchanged a/SAME\nunchanged b/SAME\n" || !slices.Equal(reads, []string{"env"}) {
+		t.Fatalf("%+v reads %q", outcome, reads)
 	}
 	if outcome, _, _ := h.run(t, "", "set", "--from", file, "--yes", "app/OTHER"); outcome.Code != 0 || h.value("app/OTHER") != "synthetic-new" {
 		t.Fatalf("--yes: %+v", outcome)

@@ -61,6 +61,8 @@ type File struct {
 	// masking: wider keys, a quote that does not close as a value of the
 	// rest of its line, and each line of a value that spans lines.
 	loose bool
+	// index holds the positions in assignments of each key's assignments.
+	index map[string][]int
 }
 
 var bom = []byte("\xef\xbb\xbf")
@@ -81,6 +83,10 @@ func parse(src []byte, loose bool) *File {
 			break
 		}
 		pos, line = next, nextLine
+	}
+	f.index = map[string][]int{}
+	for i, a := range f.assignments {
+		f.index[a.Key] = append(f.index[a.Key], i)
 	}
 	return f
 }
@@ -146,6 +152,7 @@ func (f *File) statement(pos, line int) (next, nextLine int, ok bool) {
 	switch {
 	case !quoted:
 		f.unquoted(&a, lineEnd, afterEquals)
+		f.quoteAfterSpace(&a, afterEquals, line)
 	case sameLine(f.src, ends):
 		a.Quote = q
 		a.valueEnd = slices.Max(ends[:]) + 1
@@ -157,13 +164,15 @@ func (f *File) statement(pos, line int) (next, nextLine int, ok bool) {
 			}
 		}
 		a.end = endOfLine(f.src, a.valueEnd)
-		a.End = line + bytes.Count(f.src[a.valueStart:a.valueEnd], []byte("\n"))
+		a.End = line + lineBreaks(f.src[a.valueStart:a.valueEnd])
+		if q == '`' && a.End > a.Line {
+			// python-dotenv and godotenv read a backquote as part of an
+			// unquoted value, which ends with its line.
+			first, others := unquotedReadings(trimEnding(f.src[a.valueStart:lineEnd]), false)
+			a.Alternates = alternates(a.Value, append(append(a.Alternates, first), others...)...)
+		}
 		if !f.loose {
-			for l, text := range bytes.Split(f.src[a.valueStart:a.valueEnd], []byte("\n"))[1:] {
-				if isConflictMarker(trimEnding(text)) {
-					f.problems = append(f.problems, Problem{Line: line + 1 + l, Kind: ConflictMarker})
-				}
-			}
+			f.markConflicts(f.src[a.valueStart:a.valueEnd], line)
 		}
 	case !f.loose:
 		f.problems = append(f.problems, Problem{Line: line, Kind: Unterminated})
@@ -198,28 +207,10 @@ func (f *File) statement(pos, line int) (next, nextLine int, ok bool) {
 // unquoted reads an unquoted value, which ends with its line, or for Parse
 // with the END line of a PEM block it opens.
 func (f *File) unquoted(a *Assignment, lineEnd, afterEquals int) {
-	raw := trimEnding(f.src[a.valueStart:lineEnd])
-	value := raw
-	// A # after a blank starts a comment, or for most loaders a # right
-	// after the = when blanks precede it.
-	if cut := commentStart(raw, a.valueStart > afterEquals); cut >= 0 {
-		value = raw[:cut]
-	}
-	value = bytes.TrimRight(value, " \t")
-	a.valueEnd = a.valueStart + len(value)
-	a.Value = value
-	// python-dotenv keeps that #; motdotla/dotenv and Node cut at any #.
-	python := raw
-	if cut := commentStart(raw, false); cut >= 0 {
-		python = raw[:cut]
-	}
-	anyHash := value
-	if cut := bytes.IndexByte(value, '#'); cut >= 0 {
-		anyHash = value[:cut]
-	}
-	a.Alternates = alternates(value, bytes.TrimRight(python, " \t"), bytes.TrimRight(anyHash, " \t"))
+	a.Value, a.Alternates = unquotedReadings(trimEnding(f.src[a.valueStart:lineEnd]), a.valueStart > afterEquals)
+	a.valueEnd = a.valueStart + len(a.Value)
 	a.end, a.End = lineEnd, a.Line
-	if f.loose || !opensPEM(value) {
+	if f.loose || !opensPEM(a.Value) {
 		return
 	}
 	// The lines of a key pasted without quotes belong to the assignment, so
@@ -244,6 +235,86 @@ func (f *File) unquoted(a *Assignment, lineEnd, afterEquals int) {
 	}
 	a.end, a.valueEnd = end, valueEnd
 	f.problems, f.pem = f.problems[:problems], true
+}
+
+// unquotedReadings are what loaders read from raw, the rest of the line
+// after an unquoted value's leading blanks, which follow the = when
+// blankBefore is set.
+func unquotedReadings(raw []byte, blankBefore bool) ([]byte, [][]byte) {
+	value := raw
+	// A # after a blank starts a comment, or for most loaders a # right
+	// after the = when blanks precede it.
+	if cut := commentStart(raw, blankBefore); cut >= 0 {
+		value = raw[:cut]
+	}
+	value = bytes.TrimRight(value, " \t")
+	// python-dotenv keeps that #; motdotla/dotenv and Node cut at any #.
+	python := raw
+	if cut := commentStart(raw, false); cut >= 0 {
+		python = raw[:cut]
+	}
+	anyHash := value
+	if cut := bytes.IndexByte(value, '#'); cut >= 0 {
+		anyHash = value[:cut]
+	}
+	return value, alternates(value, bytes.TrimRight(python, " \t"), bytes.TrimRight(anyHash, " \t"))
+}
+
+// quoteAfterSpace reads a quoted value that follows the = past whitespace
+// other than blanks: motdotla/dotenv skips line endings and Unicode spaces
+// before a quote, and python-dotenv Unicode spaces on the line of the =. Its
+// readings are alternates. For Parse the statement takes the value's lines,
+// which other loaders read one by one, and each is a problem.
+func (f *File) quoteAfterSpace(a *Assignment, afterEquals, line int) {
+	if a.End > a.Line || f.pem {
+		return
+	}
+	i := afterEquals
+	for n := spaceAt(f.src, i); n > 0; n = spaceAt(f.src, i) {
+		i += n
+	}
+	q := byteAt(f.src, i)
+	if q != '\'' && q != '"' && q != '`' {
+		return
+	}
+	// motdotla/dotenv reads the quote only when a comment at most follows.
+	closing := closings(f.src, i+1, q)[1]
+	if closing < 0 {
+		return
+	}
+	rest := trimEnding(f.src[closing+1 : endOfLine(f.src, closing+1)])
+	for n := spaceAt(rest, 0); n > 0; n = spaceAt(rest, 0) {
+		rest = rest[n:]
+	}
+	if len(rest) > 0 && rest[0] != '#' {
+		return
+	}
+	value, others := readQuoted(f.src[i+1:closing], q)
+	a.Alternates = alternates(a.Value, append(append(a.Alternates, value), others...)...)
+	a.valueEnd = max(a.valueEnd, closing+1)
+	if f.loose {
+		return
+	}
+	a.end = endOfLine(f.src, closing)
+	a.End = line + lineBreaks(f.src[a.valueStart:a.valueEnd])
+	for l, text := range splitLines(f.src[a.valueStart:a.valueEnd])[1:] {
+		switch {
+		case isConflictMarker(text):
+			f.problems = append(f.problems, Problem{Line: line + 1 + l, Kind: ConflictMarker})
+		case len(bytes.TrimSpace(text)) > 0:
+			f.problems = append(f.problems, Problem{Line: line + 1 + l, Kind: NotAssignment})
+		}
+	}
+}
+
+// markConflicts reports the conflict markers on the lines of value after
+// its first, which starts on line.
+func (f *File) markConflicts(value []byte, line int) {
+	for l, text := range splitLines(value)[1:] {
+		if isConflictMarker(text) {
+			f.problems = append(f.problems, Problem{Line: line + 1 + l, Kind: ConflictMarker})
+		}
+	}
 }
 
 // closings are where loaders end a value quoted with q whose body starts at
@@ -271,7 +342,7 @@ func closings(src []byte, from int, q byte) [3]int {
 // same line.
 func sameLine(src []byte, ends [3]int) bool {
 	low, high := slices.Min(ends[:]), slices.Max(ends[:])
-	return low >= 0 && !bytes.Contains(src[low:high], []byte("\n"))
+	return low >= 0 && !bytes.ContainsAny(src[low:high], "\r\n")
 }
 
 // looseKeyEnd is where the key that starts at i ends for python-dotenv,
@@ -318,7 +389,16 @@ func commentStart(raw []byte, blankBefore bool) int {
 
 // readQuoted is what loaders read from body, the text between quotes q.
 func readQuoted(body []byte, q byte) ([]byte, [][]byte) {
-	body = bytes.ReplaceAll(body, []byte("\r\n"), []byte("\n"))
+	value, others := readNormalized(normalizeLines(body), q)
+	if bytes.IndexByte(bytes.ReplaceAll(body, []byte("\r\n"), nil), '\r') >= 0 {
+		// A loader that reads a lone CR as written.
+		raw, rawOthers := readNormalized(body, q)
+		others = alternates(value, append(append(others, raw), rawOthers...)...)
+	}
+	return value, others
+}
+
+func readNormalized(body []byte, q byte) ([]byte, [][]byte) {
 	switch q {
 	case '\'':
 		// python-dotenv and compose-go take \\ and \' as escapes.
@@ -398,7 +478,9 @@ func isConflictMarker(text []byte) bool {
 
 // Pasted reports whether a is an unquoted key pasted across lines, of
 // which loaders read only the first line.
-func (a Assignment) Pasted() bool { return a.Quote == 0 && a.End > a.Line }
+func (a Assignment) Pasted() bool {
+	return a.Quote == 0 && (a.End > a.Line || opensPEM(a.Value))
+}
 
 // ValidKey reports whether Parse reads key as a key.
 func ValidKey(key string) bool {
@@ -420,33 +502,6 @@ func isKeyByte(b byte, first bool) bool {
 	return '0' <= b && b <= '9' || b == '.' || b == '-'
 }
 
-// endOfLine is the position after the line ending of the line holding pos.
-func endOfLine(src []byte, pos int) int {
-	if i := bytes.IndexByte(src[pos:], '\n'); i >= 0 {
-		return pos + i + 1
-	}
-	return len(src)
-}
-
-func trimEnding(line []byte) []byte {
-	line = bytes.TrimSuffix(line, []byte("\n"))
-	return bytes.TrimSuffix(line, []byte("\r"))
-}
-
-func skipBlanks(b []byte, i int) int {
-	for i < len(b) && (b[i] == ' ' || b[i] == '\t') {
-		i++
-	}
-	return i
-}
-
-func byteAt(b []byte, i int) byte {
-	if i < len(b) {
-		return b[i]
-	}
-	return 0
-}
-
 // Assignments are the file's assignments in order, repeated keys included.
 func (f *File) Assignments() []Assignment { return f.assignments }
 
@@ -454,10 +509,8 @@ func (f *File) Problems() []Problem { return f.problems }
 
 // Lookup is the assignment of key that loaders apply, the last one.
 func (f *File) Lookup(key string) (Assignment, bool) {
-	for _, a := range slices.Backward(f.assignments) {
-		if a.Key == key {
-			return a, true
-		}
+	if i := f.index[key]; len(i) > 0 {
+		return f.assignments[i[len(i)-1]], true
 	}
 	return Assignment{}, false
 }

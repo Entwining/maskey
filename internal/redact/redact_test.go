@@ -2,6 +2,8 @@ package redact
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"io"
 	"math/rand/v2"
@@ -213,5 +215,50 @@ func TestWriteFailureStopsOutput(t *testing.T) {
 func TestRejectsValueWithNUL(t *testing.T) {
 	if _, err := NewWriter(&bytes.Buffer{}, toBytes([]string{"a\x00b"})); err == nil {
 		t.Error("NewWriter accepted a value with NUL")
+	}
+}
+
+// Many values that share prefixes and suffixes mask as each would alone.
+func TestManyValues(t *testing.T) {
+	r := rand.New(rand.NewPCG(3, 4))
+	alphabet := []byte("abc")
+	random := func(n int) []byte {
+		b := make([]byte, n)
+		for i := range b {
+			b[i] = alphabet[r.IntN(len(alphabet))]
+		}
+		return b
+	}
+	for range 200 {
+		values := make([]string, 20+r.IntN(40))
+		for i := range values {
+			values[i] = string(random(2 + r.IntN(6)))
+		}
+		input := random(r.IntN(200))
+		var chunks [][]byte
+		for rest := input; len(rest) > 0; {
+			n := 1 + r.IntN(len(rest))
+			chunks, rest = append(chunks, rest[:n]), rest[n:]
+		}
+		if got := mask(t, values, chunks...); !bytes.Equal(got, wholeInputMask(toBytes(values), input)) {
+			t.Fatal("masking many values differs from masking each")
+		}
+	}
+}
+
+func BenchmarkManyValues(b *testing.B) {
+	values := make([][]byte, 512)
+	for i := range values {
+		sum := sha256.Sum256([]byte{byte(i), byte(i >> 8)})
+		values[i] = []byte(hex.EncodeToString(sum[:])[:32])
+	}
+	w, err := NewWriter(io.Discard, values)
+	if err != nil {
+		b.Fatal(err)
+	}
+	block := bytes.Repeat([]byte("2026-12-12 request 4f2a id=c0ffee status=200 bytes=1024\n"), 512)
+	b.SetBytes(int64(len(block)))
+	for b.Loop() {
+		w.Write(block)
 	}
 }

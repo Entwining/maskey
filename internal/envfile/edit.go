@@ -153,10 +153,10 @@ func (f *File) Set(key string, value []byte) (out []byte, change Change, err err
 	}
 	ending := f.lineEnding()
 	out = bytes.Clone(f.src)
-	if len(out) > 0 && out[len(out)-1] != '\n' {
+	if !endsLine(out) {
 		out = append(out, ending...)
 	}
-	change.Action, change.Line = Added, bytes.Count(out, []byte("\n"))+1
+	change.Action, change.Line = Added, lineBreaks(out)+1
 	if f.allExported() {
 		out = append(out, "export "...)
 	}
@@ -172,21 +172,29 @@ func (f *File) Unset(keys ...string) (out []byte, changes []Change, err error) {
 	if err := f.Editable(); err != nil {
 		return nil, nil, err
 	}
-	out = f.src
+	var removed [][2]int
 	for _, key := range keys {
-		changes = append(changes, Change{Key: key, Action: Unchanged})
-	}
-	for _, a := range slices.Backward(f.assignments) {
-		i := slices.Index(keys, a.Key)
-		if i < 0 {
-			continue
+		change := Change{Key: key, Action: Unchanged}
+		if i := f.index[key]; len(i) > 0 {
+			change.Action, change.Line = Removed, f.assignments[i[len(i)-1]].Line
+			for _, n := range i {
+				removed = append(removed, [2]int{f.assignments[n].start, f.assignments[n].end})
+			}
 		}
-		out = splice(out, a.start, a.end, nil)
-		if changes[i].Action == Unchanged {
-			changes[i].Action, changes[i].Line = Removed, a.Line
+		changes = append(changes, change)
+	}
+	if len(removed) == 0 {
+		return f.src, changes, nil
+	}
+	slices.SortFunc(removed, func(a, b [2]int) int { return a[0] - b[0] })
+	pos := 0
+	for _, r := range removed {
+		if r[0] >= pos {
+			out = append(out, f.src[pos:r[0]]...)
+			pos = r[1]
 		}
 	}
-	return out, changes, nil
+	return append(out, f.src[pos:]...), changes, nil
 }
 
 // Split returns the file with an assignment of key that was glued onto the
@@ -226,10 +234,11 @@ func (f *File) Split(key string) (out []byte, change Change, err error) {
 
 // lineEnding is the file's first line ending, or LF.
 func (f *File) lineEnding() []byte {
-	if i := bytes.IndexByte(f.src, '\n'); i > 0 && f.src[i-1] == '\r' {
-		return []byte("\r\n")
+	i := bytes.IndexAny(f.src, "\r\n")
+	if i < 0 {
+		return []byte("\n")
 	}
-	return []byte("\n")
+	return f.src[i:endOfLine(f.src, i)]
 }
 
 func (f *File) allExported() bool {

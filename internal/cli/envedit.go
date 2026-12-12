@@ -152,7 +152,8 @@ unchanged. mk env undo <file> restores the file as it was.`,
 				return envError(store.KindInvalid, "the value is empty", "check the source; --value '' writes an empty value")
 			}
 			var change envfile.Change
-			changed, err := editFile(env, real, "set", func(f *envfile.File, old []byte, _ bool) ([]byte, []string, error) {
+			changed, err := editFile(ctx, env, real, "set", !flags.Changed("value"), func(old []byte, _ bool) ([]byte, []string, error) {
+				f := envfile.Parse(old)
 				// Before --generate's check, which would report such a file unchanged.
 				if err := f.Editable(); err != nil {
 					return nil, nil, err
@@ -301,11 +302,11 @@ file does not assign is unchanged. mk env undo <file> restores the file.`,
 				return err
 			}
 			var changes []envfile.Change
-			changed, err := editFile(env, real, "unset", func(f *envfile.File, _ []byte, existed bool) ([]byte, []string, error) {
+			changed, err := editFile(cmd.Context(), env, real, "unset", false, func(old []byte, existed bool) ([]byte, []string, error) {
 				if err := existingFile(existed); err != nil {
 					return nil, nil, err
 				}
-				out, c, err := f.Unset(keys...)
+				out, c, err := envfile.Parse(old).Unset(keys...)
 				changes = c
 				return out, keys, err
 			})
@@ -355,11 +356,11 @@ file.`,
 				return err
 			}
 			var change envfile.Change
-			_, err = editFile(env, real, "split", func(f *envfile.File, _ []byte, existed bool) ([]byte, []string, error) {
+			_, err = editFile(cmd.Context(), env, real, "split", false, func(old []byte, existed bool) ([]byte, []string, error) {
 				if err := existingFile(existed); err != nil {
 					return nil, nil, err
 				}
-				out, c, err := f.Split(key)
+				out, c, err := envfile.Parse(old).Split(key)
 				switch {
 				case errors.Is(err, envfile.ErrNoKey):
 					return nil, nil, envError(store.KindNotFound, "no assignment of the key is glued onto another line", "mk env list "+shellQuote(file)+" shows the keys the file assigns")
@@ -388,8 +389,11 @@ func envUndoCommand(env *Env) *cobra.Command {
 		Short: "Restore an env file as it was before mk env last changed it",
 		Long: `Restore the bytes and mode the last change by mk env replaced, or remove
 a file it created, and drop that backup; repeat to go further back. mk
-restores only a file that still holds what mk env wrote. Backups last 7
-days, at most 5 per file, until mk env clean removes them.`,
+restores only a file that still holds what mk env wrote, and only while Git
+holds the file no more openly than when mk env wrote it: a file it ignored
+then, or that no repository held, must still be one, and a file untracked
+then must not be tracked now; otherwise it fails with not_ignored. Backups
+last 7 days, at most 5 per file, until mk env clean removes them.`,
 		Example:               "  mk env undo .env.local",
 		DisableFlagsInUseLine: true,
 		Args:                  countArgs("undo takes one file", 1, 1),
@@ -403,7 +407,7 @@ days, at most 5 per file, until mk env clean removes them.`,
 			if err != nil {
 				return err
 			}
-			record, err := b.Undo(real)
+			record, err := b.Undo(real, undoCheck(cmd.Context(), real))
 			switch {
 			case errors.Is(err, envwrite.ErrNoBackup):
 				return envError(store.KindNotFound, "mk env has no backup of the file", "mk env undo reverts only changes mk env made in the last 7 days and not yet cleaned")
@@ -411,6 +415,9 @@ days, at most 5 per file, until mk env clean removes them.`,
 				return envError(store.KindConflict, "the file changed after mk env last wrote it", "check it with mk env list or mk env diff; mk env undo restores only a file as mk env left it")
 			case err != nil:
 				return fileError(err)
+			}
+			if record.Kept {
+				warn(cmd, env, "mk could not remove the backup it restored", "the next mk env undo skips it; "+fileHint)
 			}
 			text := fmt.Sprintf("restored %s as it was before mk env %s %s\n", file, record.Op, strings.Join(record.Keys, " "))
 			return writeEnvResults(cmd, env, []envResult{{File: file, Action: "restored", Undone: record.Op, Keys: record.Keys}}, text)
