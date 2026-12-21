@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -260,6 +261,66 @@ func TestHelperFailures(t *testing.T) {
 				t.Fatalf("error %v does not give the host's reason", err)
 			}
 		})
+	}
+}
+
+// A run without a ready line is explained by a second start without the
+// request, never by the failed run's stderr.
+func TestStartFailure(t *testing.T) {
+	check := func(script string, kind store.Kind, message string) {
+		t.Helper()
+		k := fakeInterpreter(t, script)
+		err := k.Update(t.Context(), "ns/NAME", []byte("synthetic-value"))
+		if want := fmt.Sprintf(message, k.interpreter); store.KindOf(err) != kind || err.Error() != want {
+			t.Errorf("got %s: %q, want %s: %q", store.KindOf(err), err, kind, want)
+		}
+	}
+	check(`printf 'You have not agreed\033[31m to the\n\tlicense.\n' >&2; exit 69`, store.KindPrerequisite,
+		`%s did not start (exit status 69): "You have not agreed\x1b[31m to the license."`)
+	check("cat >&2; exit 1", store.KindPrerequisite,
+		"%s did not start (exit status 1) and gave no reason; check the developer tools that `xcode-select -p` names")
+	check(`[ -z "$(cat)" ] || exit 1`, store.KindKeychain,
+		"the Keychain helper ended before its host check (exit status 1), though %s starts")
+	check(`case "$4" in *ctypes*) echo "ModuleNotFoundError: _ctypes" >&2; exit 1;; esac`, store.KindPrerequisite,
+		`%s did not start (exit status 1): "ModuleNotFoundError: _ctypes"`)
+}
+
+// A cancellation during the second start is a cancellation, not a missing
+// prerequisite.
+func TestStartFailureCancelled(t *testing.T) {
+	started := filepath.Join(t.TempDir(), "started")
+	k := fakeInterpreter(t, `[ -z "$(cat)" ] || exit 1; touch `+started+`; exec sleep 10`)
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		for _, err := os.Stat(started); err != nil; _, err = os.Stat(started) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		cancel()
+	}()
+	if err := k.Check(ctx); store.KindOf(err) != store.KindCancelled {
+		t.Fatalf("error %v, want a cancellation", err)
+	}
+}
+
+func TestProbeImports(t *testing.T) {
+	for _, line := range strings.Split(helperSource, "\n") {
+		if module, ok := strings.CutPrefix(line, "import "); ok && !strings.Contains(probeSource, module) {
+			t.Errorf("probeSource does not import %s", module)
+		}
+	}
+}
+
+// Apple's shim explains a developer directory it cannot use, here one that
+// DEVELOPER_DIR names, without starting Python.
+func TestStartFailureUnderAppleShim(t *testing.T) {
+	if _, err := os.Stat(Interpreter); err != nil {
+		t.Skip("no Apple interpreter")
+	}
+	missing := filepath.Join(t.TempDir(), "missing")
+	k := fakeInterpreter(t, "DEVELOPER_DIR="+missing+" exec "+Interpreter+` "$@"`)
+	err := k.Check(context.Background())
+	if store.KindOf(err) != store.KindPrerequisite || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("error %v, want a prerequisite error that quotes the shim", err)
 	}
 }
 

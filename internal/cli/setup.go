@@ -95,7 +95,12 @@ func doctor(cmd *cobra.Command, env *Env) error {
 	}
 	// Commands can still use iCloud Keychain directly without the service.
 	if err := env.CheckService(ctx); err != nil {
-		checks = append(checks, check{Check: "service", Status: "warning", Detail: errorMessage(err), Recovery: "run mk setup in a normal terminal so Bitwarden stores, program access changes, and sandboxed commands can reach the Maskey service"})
+		recovery := "run mk setup in a normal terminal so Bitwarden stores, program access changes, and sandboxed commands can reach the Maskey service"
+		// A service that answered runs, and failed its own host check.
+		if !store.IsKind(err, store.KindUnavailable) {
+			recovery = doctorRecovery(store.KindOf(err))
+		}
+		checks = append(checks, check{Check: "service", Status: "warning", Detail: errorMessage(err), Recovery: recovery})
 	} else {
 		checks = append(checks, check{Check: "service", Status: "ok", Detail: "running this build"})
 	}

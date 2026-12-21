@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.16
+
+- When Apple's `/usr/bin/python3` does not start, iCloud Keychain commands, `mk doctor`, and the window quote the reason it gives, such as an Xcode license not yet accepted after an Xcode update, instead of always advising `xcode-select --install`. A helper that ended early while the interpreter itself starts now fails with `keychain` (exit status 8), which says to retry, instead of `prerequisite`.
+- `mk doctor` suggests `mk setup` on its `service` row only when the service cannot be reached, not when it runs and only its own start of the interpreter failed.
+
 ## 0.0.15
 
 - `mk run --mask-env` scans output for all of a file's values in one pass, so masking a file with hundreds of values no longer slows the command's output in proportion to their number.
