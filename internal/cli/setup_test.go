@@ -52,6 +52,11 @@ ok       skill        linked in ~/.claude/skills and ~/.agents/skills
 	if outcome.Code != 6 || document["version"] != "1.2.3" || statuses != "error error warning ok " {
 		t.Fatalf("doctor: %+v %s", outcome, stdout)
 	}
+	// A service that answers needs no setup: its host check failed as mk's.
+	h.service = &store.Error{Kind: store.KindPrerequisite, Message: "no interpreter"}
+	if _, stdout, _ := h.run(t, "", "doctor"); !strings.Contains(stdout, "warning  service      no interpreter\n") || strings.Contains(stdout, "mk setup") {
+		t.Fatalf("doctor, service without an interpreter:\n%s", stdout)
+	}
 	// No row sends the user back to mk doctor.
 	for _, kind := range []store.Kind{store.KindPrerequisite, store.KindKeychain, store.KindUnavailable} {
 		h.check = &store.Error{Kind: kind, Message: "failed"}

@@ -1,6 +1,8 @@
 # Install and maintain Maskey
 
-Maskey requires an Apple silicon Mac running macOS 13 or later. Apple's Command Line Tools (`xcode-select --install`) or Xcode provide the Python interpreter Maskey uses at `/usr/bin/python3`. To sync iCloud entries, turn on iCloud Keychain on each Mac using the same Apple Account. Macs on different Apple Accounts can [connect to the same Bitwarden project](usage.md#stores).
+Maskey requires an Apple silicon Mac running macOS 13 or later. Apple's Command Line Tools (`xcode-select --install`) or Xcode provide the Python interpreter Maskey uses at `/usr/bin/python3`. If `xcode-select -p` points to Xcode, an update may require you to accept its license again before Python can start. Until then, iCloud Keychain commands report `prerequisite` and quote Apple's instructions, such as `sudo xcodebuild -license`.
+
+To sync iCloud entries, turn on iCloud Keychain on each Mac using the same Apple Account. Macs on different Apple Accounts can [connect to the same Bitwarden project](usage.md#stores).
 
 ## Homebrew
 

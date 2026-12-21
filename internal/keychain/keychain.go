@@ -11,9 +11,11 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os/exec"
+	"strings"
 	"time"
 
 	"github.com/Entwining/maskey/internal/store"
@@ -192,13 +194,10 @@ func (k *Keychain) exchange(ctx context.Context, req request) (*response, error)
 	if err != nil {
 		return nil, err
 	}
-	// The request travels on stdin so no value appears in arguments. The
-	// minimal environment keeps variables such as DEVELOPER_DIR from
-	// redirecting /usr/bin/python3 to another interpreter.
+	// The request travels on stdin so no value appears in arguments.
 	run, cancel := context.WithTimeout(ctx, k.timeout)
 	defer cancel()
-	cmd := exec.CommandContext(run, k.interpreter, "-I", "-S", "-c", helperSource)
-	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd := k.command(run, helperSource)
 	cmd.Stdin = bytes.NewReader(input)
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -220,7 +219,7 @@ func (k *Keychain) exchange(ctx context.Context, req request) (*response, error)
 	case !ready && result != nil && result.Error != nil && result.Error.Stage == "host":
 		return nil, &store.Error{Kind: store.KindPrerequisite, Message: fmt.Sprintf("%s cannot host the Keychain helper: %s", k.interpreter, result.Error.Message)}
 	case !ready:
-		return nil, &store.Error{Kind: store.KindPrerequisite, Message: fmt.Sprintf("%s did not start (%v); install Apple's Command Line Tools with `xcode-select --install`", k.interpreter, runErr)}
+		return nil, k.diagnose(ctx, runErr)
 	case result == nil && write:
 		return nil, &store.Error{Kind: store.KindUncertain, Message: fmt.Sprintf("the Keychain helper ended without a result (%v); check the entry before repeating the write", runErr)}
 	case result == nil:
@@ -233,6 +232,46 @@ func (k *Keychain) exchange(ctx context.Context, req request) (*response, error)
 		return nil, &store.Error{Kind: store.KindKeychain, Message: "the Keychain helper rejected the request: " + result.Error.Message}
 	}
 	return result, nil
+}
+
+// command runs source under the interpreter. The minimal environment keeps
+// variables such as DEVELOPER_DIR from redirecting /usr/bin/python3 to
+// another interpreter.
+func (k *Keychain) command(ctx context.Context, source string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, k.interpreter, "-I", "-S", "-c", source)
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	return cmd
+}
+
+// probeSource imports the modules helper.py imports.
+const probeSource = "import base64, ctypes, json, sys"
+
+// diagnose explains a run that printed no ready line, so the helper never
+// read the request. /usr/bin/python3 is Apple's shim for the python3 of the
+// selected developer tools and fails before Python runs for reasons only it
+// states, such as missing tools or an unaccepted Xcode license. The failed
+// run's stderr stays unread; the interpreter starts again with no request,
+// importing what the helper imports, and the error quotes what it prints.
+func (k *Keychain) diagnose(ctx context.Context, runErr error) error {
+	probe, cancel := context.WithTimeout(ctx, min(k.timeout, 10*time.Second))
+	defer cancel()
+	// Output keeps a bounded part of a failed start's stderr.
+	_, err := k.command(probe, probeSource).Output()
+	if ctx.Err() != nil {
+		return &store.Error{Kind: store.KindCancelled, Message: "cancelled"}
+	}
+	if err == nil {
+		// The interpreter starts, so the helper ended early on its own.
+		return &store.Error{Kind: store.KindKeychain, Message: fmt.Sprintf("the Keychain helper ended before its host check (%v), though %s starts", runErr, k.interpreter)}
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		// %q escapes control characters, so none reach a terminal.
+		if reason := strings.Join(strings.Fields(string(exit.Stderr)), " "); reason != "" {
+			return &store.Error{Kind: store.KindPrerequisite, Message: fmt.Sprintf("%s did not start (%v): %q", k.interpreter, runErr, reason)}
+		}
+	}
+	return &store.Error{Kind: store.KindPrerequisite, Message: fmt.Sprintf("%s did not start (%v) and gave no reason; check the developer tools that `xcode-select -p` names", k.interpreter, runErr)}
 }
 
 // Writes reports whether op may change an entry. An operation not listed as
