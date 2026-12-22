@@ -13,25 +13,29 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  check:
-    uses: ./.github/workflows/check.yml
-
   release:
-    needs: check
     runs-on: macos-26
     timeout-minutes: 20
     permissions:
+      actions: read
       contents: write
       id-token: write
       attestations: write
     steps:
-      - name: Verify the tag
-        env:
-          VERSION: ${{ needs.check.outputs.version }}
-        run: test -n "$VERSION" && test "$GITHUB_REF_NAME" = "v$VERSION"
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+      - name: Verify the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$GITHUB_REF_NAME" = "v$(jq -r .version mygo.json)"
+          # The merge queue checked the exact commit that landed on main.
+          passed=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/check.yml/runs?event=merge_group&status=success&head_sha=$GITHUB_SHA" --jq .total_count)
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::Check has not passed for $GITHUB_SHA in the merge queue"
+            exit 1
+          fi
       # A signed release builds from its own downloads, not from a restored cache.
       - uses: actions/setup-go@v7.0.0
         with:
