@@ -31,7 +31,10 @@ Values and notes are never printed.
 JSON adds kind, modified when known, program_access, and ask_before_use.
 program_access means any program can get the raw value. ask_before_use
 means a program's use waits until the owner allows it in a Maskey window.
-Only the owner can change either.
+Maskey requires owner approval for changes. Anyone with write access to
+an underlying Bitwarden project can change both settings there.
+If conflict is true, multiple Bitwarden secrets share the reference.
+Give them distinct references and sync before relying on either setting.
 The result is {"entries":[...]}; an empty result is {"entries":[]} with
 no stderr message.`,
 		Example: `  mk list
@@ -79,11 +82,12 @@ no stderr message.`,
 					Modified      time.Time       `json:"modified,omitzero"`
 					ProgramAccess bool            `json:"program_access"`
 					AskBeforeUse  bool            `json:"ask_before_use"`
+					Conflict      bool            `json:"conflict,omitempty"`
 				}
 				entries := make([]entry, len(refs))
 				for i, ref := range refs {
 					a := attributes[ref]
-					entries[i] = entry{ref, store.ValueKindOf(ref.Name, a.Kind), a.Modified.UTC(), a.ProgramAccess, a.AskBeforeUse}
+					entries[i] = entry{ref, store.ValueKindOf(ref.Name, a.Kind), a.Modified.UTC(), a.ProgramAccess, a.AskBeforeUse, a.Conflict != nil}
 				}
 				return writeJSON(env.Stdout, map[string]any{"entries": entries})
 			}
@@ -201,7 +205,10 @@ program access and do not ask.`,
 			}
 			var replacing []store.Ref
 			for _, ref := range refs {
-				if _, exists := attributes[ref]; exists {
+				if a, exists := attributes[ref]; exists {
+					if a.Conflict != nil {
+						return a.Conflict
+					}
 					replacing = append(replacing, ref)
 					continue
 				}
@@ -325,9 +332,9 @@ func getCommand(env *Env) *cobra.Command {
 		Long: `Use mk run <namespace>/<NAME> -- <command> when the command accepts an
 environment variable. Use mk get for a helper that must capture stdout.
 
-Only the owner can grant an entry program access. Once granted, any
-program that can run mk with access to that store can obtain the
-value. The grant applies to the entry, across consumers.
+A grant applies to the entry, across consumers. Any program that can
+run mk with access to that store can request the value. A Bitwarden
+store can answer from its saved copy until the next successful refresh.
 
 get refuses terminal stdout and entries without program access. On
 success it writes the unmasked bytes exactly as stored, with no added
@@ -449,8 +456,12 @@ the initial check.`,
 				return err
 			}
 			for i, ref := range refs {
-				if _, exists := attributes[ref]; !exists {
+				a, exists := attributes[ref]
+				if !exists {
 					return &store.Error{Kind: store.KindNotFound, Argument: i + 1, Message: "the entry does not exist"}
+				}
+				if a.Conflict != nil {
+					return a.Conflict
 				}
 			}
 			if !yes {

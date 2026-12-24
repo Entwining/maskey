@@ -3,7 +3,6 @@ package stores
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -15,8 +14,7 @@ import (
 	"github.com/Entwining/maskey/internal/store"
 )
 
-// Local keeps items in this Mac's Keychain that do not sync: each remote
-// store's access token and the program access of its entries.
+// Local holds access tokens that must never sync to another Mac.
 type Local interface {
 	LocalGet(ctx context.Context, account string) ([]byte, error)
 	LocalSet(ctx context.Context, account string, value []byte) error
@@ -71,7 +69,10 @@ func NewRegistry(dir string, icloud store.Backend, local Local, client *http.Cli
 // cleanupTimeout bounds the removal of a token whose store was not added.
 const cleanupTimeout = 30 * time.Second
 
-func tokenAccount(id string) string  { return "token/" + id }
+func tokenAccount(id string) string { return "token/" + id }
+
+// Pre-0.0.17 grants covered only this Mac. Remove the item with the
+// connection, but never use it to grant access across the project.
 func grantsAccount(id string) string { return "grants/" + id }
 
 // turn waits, as long as ctx allows, until no other request opens or
@@ -179,7 +180,7 @@ func (r *Registry) remote(ctx context.Context, id string) (opened, error) {
 		return opened{}, err
 	}
 	client := bitwarden.New(r.regions[connection.Region], token, r.http)
-	found := opened{connection.Target(), bitwarden.NewBackend(client, connection.Project, snapshotPath(r.dir, id), &grants{local: r.local, account: grantsAccount(id)}, r.named(r.exchanges, id))}
+	found := opened{connection.Target(), bitwarden.NewBackend(client, connection.Project, snapshotPath(r.dir, id), r.named(r.exchanges, id))}
 	r.mu.Lock()
 	r.backends[id] = found
 	r.mu.Unlock()
@@ -259,7 +260,6 @@ func (r *Registry) Add(ctx context.Context, addition Addition) (Connection, erro
 
 // SetToken replaces the access token of the store named id, as when the
 // old one expired, once the new one signs in and reaches the same project.
-// The store keeps its name, the default, and its entries' program access.
 // A nonempty target binds the replacement to the connection shown to the owner.
 func (r *Registry) SetToken(ctx context.Context, id, target string, text []byte) error {
 	if err := CheckTokenStore(id); err != nil {
@@ -327,8 +327,8 @@ func chooseProject(projects []bitwarden.Project, wanted string) (bitwarden.Proje
 	return matches[0], nil
 }
 
-// Remove forgets the store named id on this Mac: its token, program access,
-// and snapshot. A nonempty target binds a confirmation to its connection.
+// Remove forgets a local connection. A nonempty target binds the
+// confirmation to the connection the owner saw.
 func (r *Registry) Remove(ctx context.Context, id, target string) error {
 	end, err := r.turn(ctx, id)
 	if err != nil {
@@ -354,7 +354,7 @@ func (r *Registry) Remove(ctx context.Context, id, target string) error {
 		return err
 	}
 	if err := r.local.LocalDelete(ctx, grantsAccount(id)); err != nil && !store.IsKind(err, store.KindNotFound) {
-		return unfinished(cmp.Or(store.KindOf(err), store.KindKeychain), "its entries' program access could not be removed")
+		return unfinished(cmp.Or(store.KindOf(err), store.KindKeychain), "the program access an earlier version kept on this Mac could not be removed")
 	}
 	if err := os.RemoveAll(filepath.Dir(snapshotPath(r.dir, id))); err != nil {
 		return unfinished(store.KindPrerequisite, "the copy of its entries kept on this Mac could not be deleted")
@@ -405,62 +405,4 @@ func (r *Registry) SetDefault(_ context.Context, id string) error {
 		config.Default = id
 		return nil
 	})
-}
-
-// grants keeps a store's grants as one Keychain item, a JSON list of secret
-// IDs, read once: the registry's process is its only writer.
-type grants struct {
-	local   Local
-	account string
-
-	loaded bool
-	ids    []string
-}
-
-func (g *grants) load(ctx context.Context) error {
-	if g.loaded {
-		return nil
-	}
-	data, err := g.local.LocalGet(ctx, g.account)
-	switch {
-	case store.IsKind(err, store.KindNotFound):
-	case err != nil:
-		return err
-	case json.Unmarshal(data, &g.ids) != nil:
-		// A list that cannot be read grants nothing.
-		g.ids = nil
-	}
-	g.loaded = true
-	return nil
-}
-
-func (g *grants) Granted(ctx context.Context) ([]string, error) {
-	if err := g.load(ctx); err != nil {
-		return nil, err
-	}
-	return slices.Clone(g.ids), nil
-}
-
-func (g *grants) Set(ctx context.Context, id string, granted bool) error {
-	if err := g.load(ctx); err != nil {
-		return err
-	}
-	if slices.Contains(g.ids, id) == granted {
-		return nil
-	}
-	ids := slices.DeleteFunc(slices.Clone(g.ids), func(other string) bool { return other == id })
-	if granted {
-		ids = append(ids, id)
-	}
-	data, err := json.Marshal(ids)
-	if err != nil {
-		return err
-	}
-	if err := g.local.LocalSet(ctx, g.account, data); err != nil {
-		// The item may hold either list now, so the next use reads it.
-		g.loaded, g.ids = false, nil
-		return err
-	}
-	g.ids = ids
-	return nil
 }

@@ -329,7 +329,13 @@ func (g *gui) showing(id entryID) bool { return id == g.entry && g.revealed != "
 // has its place; a shown value can always be hidden.
 func (g *gui) writing(id entryID) bool { return g.write != nil && g.write.entry == id }
 
-func (g *gui) canCopy(id entryID) bool { return g.readAction == "" && !g.writing(id) }
+func (g *gui) available(id entryID) bool {
+	return !g.writing(id) && g.attributes(id).Conflict == nil
+}
+
+func (g *gui) canCopy(id entryID) bool { return g.readAction == "" && g.available(id) }
+
+func (g *gui) canWrite(id entryID) bool { return g.write == nil && g.attributes(id).Conflict == nil }
 
 func (g *gui) canReveal(id entryID) bool { return g.showing(id) || !g.form.open && g.canCopy(id) }
 
@@ -482,9 +488,13 @@ func (g *gui) view(c *ui.Context) {
 	enableItem(g.newItem, g.storesRead, "")
 }
 
-// kind is the kind of value the entry holds.
+// Secrets with one reference can have different kinds. Use a neutral tile.
 func (g *gui) kind(id entryID) store.ValueKind {
-	return store.ValueKindOf(id.ref.Name, g.attributes(id).Kind)
+	a := g.attributes(id)
+	if a.Conflict != nil {
+		return store.ValueSetting
+	}
+	return store.ValueKindOf(id.ref.Name, a.Kind)
 }
 
 // leavePrompt is the question about a form's unsaved changes, and the
@@ -522,8 +532,11 @@ func (g *gui) newLeavePrompt(offerSave bool) leavePrompt {
 	continueEditing.isDefault = true
 	p.buttons = []alertButton{continueEditing, discard}
 	if offerSave && f.ready() {
-		// The form would save but for the other write.
-		p.detail = "Another change is still in progress."
+		if conflict := g.attributes(f.from).Conflict; conflict != nil {
+			p.detail = sentence(conflict)
+		} else {
+			p.detail = "Another change is still in progress."
+		}
 	}
 	return p
 }

@@ -39,6 +39,8 @@ For coding agents, `mk skill install` links the [shipped skill](../resources/ski
 
 ## Upgrade
 
+If you use a version before 0.0.17, update every Mac before changing Program access or Ask before use. A Bitwarden grant now applies to that entry on every Mac using the project. The new version ignores old grants kept on individual Macs, so a helper using `mk get` can report `not_granted`. Grant access once for each entry that still needs it. Check [how the Bitwarden key changes](usage.md#stores) first if another tool uses the project directly.
+
 Maskey can install signed updates, including over a source build, when it can write to its installation directory. With automatic checks enabled, it checks shortly after launch and normally once a day while running. Choose Maskey > Check for Updates… to check manually. When an update is available, the menu and sidebar open the update window. The new version runs after Maskey relaunches.
 
 An in-place update keeps entries in their stores and preserves the `mk` and skill links. `brew upgrade --cask maskey` replaces the app as well and leaves the Maskey service installed. If the running service rejects the new build, it exits and launchd restarts it. macOS can report a Launch Constraint Violation and delay that restart while `mk` waits. If the service is still unavailable, run `mk setup` in a normal terminal and check that the sandbox allows the [current socket](security.md#sandboxed-agents).
@@ -47,6 +49,6 @@ An in-place update keeps entries in their stores and preserves the `mk` and skil
 
 Entries stay in their stores when you uninstall Maskey. If you want to [delete particular entries](usage.md#manage-entries), do that first. Then quit Maskey, run `mk uninstall` in a normal terminal, and confirm the listed removals.
 
-Maskey removes this Mac's Bitwarden connections, tokens, and program access first. If it cannot read the store configuration or finish removing a store, it stops before removing anything else. Then it stops the Maskey service and removes its configuration, the activity record, the window's saved state, and the `mk` and skill links, and reports a result for each item, including failures. With `--json`, `items` holds those results and `bundle` gives the path to `Maskey.app`. Files a service may still write are kept.
+Maskey removes this Mac's Bitwarden connections and tokens first. If it cannot read the store configuration or finish removing a store, it stops before removing anything else. Then it stops the Maskey service and removes its configuration, the activity record, the window's saved state, and the `mk` and skill links, and reports a result for each item, including failures. With `--json`, `items` holds those results and `bundle` gives the path to `Maskey.app`. Files a service may still write are kept.
 
 If cleanup fails, keep the app, resolve the reported failure and run uninstall again. The recovery hint gives the executable path if the `mk` link is already gone. After cleanup succeeds, move `Maskey.app` to the Trash or run `brew uninstall --cask maskey` for a Homebrew installation. Homebrew itself removes the Maskey service only with `--zap`.

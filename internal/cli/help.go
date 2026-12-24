@@ -225,9 +225,12 @@ fails with exists for one that holds another value unless given --yes.
 Writes run in argument order and stop at the first failure; earlier
 writes remain. A batch is not a transaction. A write failure reports
 completed and not_attempted, even when either list is empty. The failed
-argument is in neither list. Preflight failures change nothing. Never
-replay an uncertain write without checking it in Maskey; mk list --json shows
-program_access but not whether a value was replaced.
+argument is in neither list. Preflight failures change nothing. Check
+an uncertain write before retrying. An approved grant or revoke can
+continue after a disconnect. For Bitwarden, wait until the batch ends,
+then run mk store sync <name>. Once sync succeeds, check each entry in
+mk list --store <name> --json. It shows program_access but cannot tell
+whether a value was replaced.
 
 In text mode, each confirmed write prints its result on stdout. With
 --json, full success prints one {"results":[...]} document on stdout;
@@ -265,9 +268,9 @@ are warnings. get prints raw bytes without an added newline; run keeps
 masked child output. Their --json flag changes mk errors only.
 
 uninstall removes this Mac's Bitwarden stores first, including their
-access tokens and program access in the Keychain. If it cannot read the
-store configuration or finish removing a store, it stops before removing
-the service or other files and reports the failure on stderr. Otherwise
+access tokens in the Keychain. If it cannot read the store configuration
+or finish removing a store, it stops before removing the service or
+other files and reports the failure on stderr. Otherwise
 the stdout report has one row per item in text, or one JSON document
 with items (the per-item results) and bundle (the path to Maskey.app).
 Both forms include failed items. An absent item is not a failure; a kept

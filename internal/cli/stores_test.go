@@ -51,6 +51,78 @@ func TestCommandsUseOneStore(t *testing.T) {
 	}
 }
 
+func TestCheckAnUncertainBitwardenGrant(t *testing.T) {
+	h := newHarness(t)
+	h.connect()
+	h.work.Put("app/TOKEN", []byte("first"))
+	h.work.Before = func(op, _ string) error {
+		if op == "grant" {
+			return &store.Error{Kind: store.KindUncertain, Message: "lost answer"}
+		}
+		return nil
+	}
+	h.config.Default = "work"
+	for _, args := range [][]string{{"grant", "--json", "app/TOKEN"}, {"grant", "--store", "work", "app/TOKEN"}} {
+		outcome, _, stderr := h.run(t, "", args...)
+		if outcome.Code != 9 || !strings.Contains(stderr, "once the batch has stopped, wait for mk store sync work to succeed, then check conflict and program_access for each entry in mk list --store work --json before retrying") {
+			t.Errorf("%v: %+v %s", args, outcome, stderr)
+		}
+	}
+}
+
+type ambiguousListing struct{ store.Backend }
+
+func (ambiguousListing) Items(context.Context) ([]store.Item, error) {
+	ref := store.Ref{Namespace: "app", Name: "TOKEN"}
+	return []store.Item{
+		{Account: ref.String(), Attributes: store.Attributes{
+			Details:       store.Details{Kind: store.ValueSSH},
+			ProgramAccess: true,
+			Conflict:      &store.Error{Kind: store.KindConflict, Ref: &ref, Message: "multiple secrets share this Maskey reference"},
+		}},
+		{Account: "app/OTHER"},
+	}, nil
+}
+
+func TestCommandsOnConflictedReference(t *testing.T) {
+	h := newHarness(t)
+	h.connect()
+	h.work.Put("app/OTHER", []byte("original"))
+	var out, errs strings.Builder
+	env := h.env(stdinHolding(t, ""), &out, &errs)
+	env.OpenStore = func(_ context.Context, id string) (StoreAccess, error) {
+		access, err := h.access(id)
+		access.Store = store.New(ambiguousListing{h.work}, h.activity)
+		return access, err
+	}
+	outcome := Run(t.Context(), []string{"list", "--store", "work", "--json"}, env)
+	if outcome.Code != 0 {
+		t.Fatalf("list: %+v, %s", outcome, errs.String())
+	}
+	rows := make(map[string]map[string]any)
+	for _, raw := range decode(t, out.String())["entries"].([]any) {
+		row := raw.(map[string]any)
+		rows[row["name"].(string)] = row
+	}
+	token := rows["TOKEN"]
+	if _, marked := rows["OTHER"]["conflict"]; rows["OTHER"] == nil || marked || token["conflict"] != true || token["program_access"] != true || token["ask_before_use"] != false {
+		t.Errorf("unexpected conflicts or settings: %s", out.String())
+	}
+	file := filepath.Join(t.TempDir(), "source.env")
+	writeEnv(t, file, "TOKEN=synthetic\n")
+	for _, args := range [][]string{
+		{"set", "--store", "work", "--from", file, "app/TOKEN"},
+		{"delete", "--store", "work", "--yes", "app/OTHER", "app/TOKEN"},
+	} {
+		out.Reset()
+		errs.Reset()
+		outcome := Run(t.Context(), args, env)
+		if outcome.Code != 5 || out.Len() != 0 || !strings.Contains(errs.String(), "mk store sync work") {
+			t.Errorf("%s: %+v, %s", args[0], outcome, errs.String())
+		}
+	}
+}
+
 func TestBitwardenEntryConflict(t *testing.T) {
 	h := newHarness(t)
 	h.connect()
@@ -233,7 +305,7 @@ func TestStoreRemoveNeedsYesWithoutTerminal(t *testing.T) {
 }
 
 func TestStoreRemoveConfirmsOnTerminal(t *testing.T) {
-	const prompt = "Remove the store work from this Mac? Its access token, its entries' program access, and the saved copy will be removed. Entries stay in Bitwarden."
+	const prompt = "Remove the store work from this Mac? Its access token and the saved copy will be removed. Entries stay in Bitwarden."
 	h := newHarness(t)
 	h.connect()
 	h.config.Default = "work"
@@ -330,7 +402,7 @@ func TestUninstallRemovesStoresFirst(t *testing.T) {
 	h.connect()
 	h.run(t, "", "skill", "install")
 	outcome, stdout, stderr := h.run(t, "", "uninstall", "--yes")
-	if outcome.Code != 0 || !strings.HasPrefix(stdout, "removed  store work, with its access token and program access\nabsent   Maskey service\n") || !slices.Equal(h.storeChanges, []string{"store_remove work"}) {
+	if outcome.Code != 0 || !strings.HasPrefix(stdout, "removed  store work, with its access token\nabsent   Maskey service\n") || !slices.Equal(h.storeChanges, []string{"store_remove work"}) {
 		t.Fatalf("%+v %v\n%s%s", outcome, h.storeChanges, stdout, stderr)
 	}
 

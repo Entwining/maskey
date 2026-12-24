@@ -116,7 +116,7 @@ func (g *gui) replaceToken() {
 func (g *gui) removeStore(connection stores.Connection) {
 	s := &g.settings
 	question := alert{message: fmt.Sprintf("Remove the store “%s” from this Mac?", connection.ID),
-		detail:  "Its access token and its entries’ program access are removed from this Mac. The entries stay in Bitwarden.",
+		detail:  "Its access token is removed from this Mac. The entries stay in Bitwarden.",
 		buttons: []alertButton{{title: "Remove", destructive: true}, {title: "Cancel", isDefault: true, isCancel: true}}}
 	// Closing the Settings window clears s.ask on the UI thread.
 	ask := s.ask
@@ -241,7 +241,7 @@ func (g *gui) addStore(c *ui.Context) {
 func (g *gui) replaceStoreToken(c *ui.Context) {
 	s := &g.settings
 	g.tokenDialog(c, "replace-token", s.replacing.ID != "", func() { s.replacing = stores.Connection{} }, fmt.Sprintf("Replace the Access Token of “%s”", s.replacing.ID),
-		"Paste a new access token for the same Secrets Manager project, as when the old one expired or was revoked. The store keeps its name and its entries’ program access.",
+		"Paste a new access token for the same Secrets Manager project, as when the old one expired or was revoked. The store keeps its name.",
 		func() { g.tokenField(c, "New Access Token") }, "Replacing", "Replace", g.replaceToken)
 }
 

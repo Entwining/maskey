@@ -120,8 +120,7 @@ Each store has a name, which --store takes, and a type, which says what
 it connects to. Entry commands that name no store use this Mac's default.
 An entry command works on one store: nothing is looked up in a second one.
 
-Stores, the default, and program access to a Bitwarden store's entries
-belong to this Mac and do not sync.`,
+Stores and the default belong to this Mac and do not sync.`,
 		DisableFlagsInUseLine: true,
 	}
 	groupOfCommands(cmd)
@@ -268,7 +267,7 @@ func storeTokenCommand(env *Env) *cobra.Command {
 one expired or was revoked. Type the new token at mk's hidden prompt with
 terminal stdin, or pipe it with --stdin. mk signs in with it and checks
 that it reads the store's project before it replaces the old one. The
-store keeps its name and its entries' program access.`,
+store keeps its name.`,
 		DisableFlagsInUseLine: true,
 		Args:                  countArgs("store token takes one store name", 1, 1),
 		ValidArgsFunction:     completeStores(env, false),
@@ -368,9 +367,9 @@ func storeRemoveCommand(env *Env) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "remove [--yes] [--json] <name>",
 		Short: "Forget a store on this Mac",
-		Long: `Remove the store from this Mac: its access token, the program access of
-its entries, and what mk kept to read it offline. The entries stay in
-Bitwarden. A removed default leaves icloud as the default.
+		Long: `Remove the store from this Mac: its access token and what mk kept to
+read it offline. The entries stay in Bitwarden. A removed default leaves
+icloud as the default.
 
 Type y or yes and press Return to confirm, ignoring case. Without terminal
 stdin, --yes is required. Use it only for a store the owner asked to remove.`,
@@ -396,7 +395,7 @@ stdin, --yes is required. Use it only for a store the owner asked to remove.`,
 				if lookupErr != nil {
 					return storeConnectionError(lookupErr)
 				}
-				prompt := fmt.Sprintf("Remove the store %s from this Mac? Its access token, its entries' program access, and the saved copy will be removed. Entries stay in Bitwarden.", connection.ID)
+				prompt := fmt.Sprintf("Remove the store %s from this Mac? Its access token and the saved copy will be removed. Entries stay in Bitwarden.", connection.ID)
 				if config.Default == connection.ID {
 					prompt += " Commands will use icloud by default."
 				}

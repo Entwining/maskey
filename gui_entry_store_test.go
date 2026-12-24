@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,48 @@ import (
 	"github.com/Entwining/maskey/internal/store"
 	"github.com/Entwining/maskey/internal/stores"
 )
+
+func TestConflictingBitwardenEntries(t *testing.T) {
+	h := newHarness(t)
+	h.addRemote()
+	h.reload()
+	id := work("app", "API_TOKEN")
+	h.clickRow(id)
+	conflict := func() {
+		t.Helper()
+		found := h.g.listed[id.store].listing
+		found.attributes = maps.Clone(found.attributes)
+		a := found.attributes[id.ref]
+		a.Conflict = &store.Error{Kind: store.KindConflict, Ref: &id.ref, Message: "multiple Bitwarden secrets share this Maskey reference"}
+		a.ProgramAccess = true
+		found.attributes[id.ref] = a
+		h.g.applyListing(id.store, found, nil)
+		h.settle()
+		if !h.tt.HasText("Sync Now") || h.tt.HasText("Allowed") || h.tt.HasText("Never") {
+			t.Fatalf("a shared reference shows %q", h.tt.Texts())
+		}
+	}
+	h.click("Show Value")
+	conflict()
+	h.focusList()
+	h.tt.Key(ui.Cmd, ui.KeyBackspace)
+	h.settle()
+	if h.g.revealed != "" || h.g.canCopy(id) || h.g.canEdit(id) || len(h.openAlerts()) != 0 {
+		t.Fatal("the ambiguous entry still shows its value or allows an action")
+	}
+	h.reload()
+	h.click("Edit")
+	h.typeValue("synthetic-draft")
+	conflict()
+	h.click("URL")
+	if a := h.alert(); !strings.Contains(a.detail, "Bitwarden") {
+		t.Fatalf("leaving the draft asks %q, %q", a.message, a.detail)
+	}
+	h.escape()
+	if h.g.canSubmit() || h.g.form.value != "synthetic-draft" {
+		t.Fatal("the conflict allowed a save or discarded the draft")
+	}
+}
 
 // Delete… names the entry and its store, which two stores can share, and
 // says who loses it: everyone using a Bitwarden project, or every Mac

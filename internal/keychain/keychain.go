@@ -179,9 +179,7 @@ func (k *Keychain) Delete(ctx context.Context, account string) error {
 	return err
 }
 
-// localService is the service attribute of the items that stay on this Mac:
-// a remote store's access token and the program access of its entries. They
-// do not sync, so no listing of entries finds them.
+// Remote access tokens must stay off iCloud and out of entry listings.
 func (k *Keychain) localService() string { return k.service + ".local" }
 
 // LocalGet reads the item account that stays on this Mac, and fails with
