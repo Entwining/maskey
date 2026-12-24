@@ -395,11 +395,11 @@ func (g *gui) rowMenu(m *ui.Menu, id entryID) {
 		g.copy(id)
 	}
 	m.Separator()
-	if m.Item("Edit").Disabled(g.writing(id)).Chosen() {
+	if m.Item("Edit").Disabled(!g.available(id)).Chosen() {
 		g.openEdit(id)
 	}
 	m.Separator()
-	if m.Item("Delete…").Disabled(g.write != nil).Chosen() {
+	if m.Item("Delete…").Disabled(!g.canWrite(id)).Chosen() {
 		if !g.form.open {
 			g.choose(id)
 		}
@@ -422,7 +422,7 @@ func (g *gui) copyChosen() {
 func (g *gui) editChosen() { g.openEdit(g.entry) }
 
 func (g *gui) deleteChosen() {
-	if g.entry != (entryID{}) && g.write == nil {
+	if g.entry != (entryID{}) && g.canWrite(g.entry) {
 		g.askDelete(g.entry)
 	}
 }
@@ -460,7 +460,7 @@ func (g *gui) updateEntryItems(listFocused bool) {
 	}
 	enableItem(m.reveal, chosen && g.canReveal(id), "")
 	enableItem(m.edit, chosen && g.canEdit(id), "")
-	enableItem(m.delete, chosen && g.write == nil, "CmdOrCtrl+Backspace")
+	enableItem(m.delete, chosen && g.canWrite(id), "CmdOrCtrl+Backspace")
 }
 
 // enableItem enables or disables item, and gives it its key, unless "",

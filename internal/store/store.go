@@ -124,7 +124,7 @@ type Attributes struct {
 	Tag           string    `json:"tag,omitempty"`
 	// Conflict prevents changes even when the listing of several entries
 	// under one name already appears to show the requested setting.
-	Conflict *Error `json:"-"`
+	Conflict *Error `json:"conflict,omitempty"`
 	Details
 }
 
@@ -382,12 +382,8 @@ func (s *Store) ChangeAccess(ctx context.Context, refs []Ref, granted bool, appr
 	return s.change(ctx, programAccess, refs, granted, approve)
 }
 
-// change validates all refs before requesting one approval for the changes
-// needed. A batch already in the requested state asks nothing. Results
-// follow input order and include unchanged entries. A write failure returns
-// the completed prefix; validation or approval failure returns none. A
-// store that cannot be listed and a refused approval are recorded for each
-// change they concerned.
+// Validate the whole batch before approval. Only a write failure can
+// return a completed prefix. Results include unchanged entries.
 func (s *Store) change(ctx context.Context, what setting, refs []Ref, on bool, approve Approve) ([]AccessChange, string, error) {
 	to := what.off
 	if on {
@@ -398,7 +394,7 @@ func (s *Store) change(ctx context.Context, what setting, refs []Ref, on bool, a
 			return nil, "", err
 		}
 	}
-	_, attributes, err := s.list(ctx)
+	_, attributes, err := s.list(WithCurrent(ctx))
 	if err != nil {
 		s.recordUnchanged(ctx, refs, to.op, err)
 		return nil, "", err

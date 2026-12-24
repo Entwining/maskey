@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 	"testing"
 
 	"github.com/Entwining/maskey/internal/store"
@@ -30,8 +29,8 @@ func TestChangeAccessAppliesOnlyToTheSecretListed(t *testing.T) {
 			return "dialog", nil
 		}
 		changes, _, err := store.New(store.Recorded(s.backend, recorder), recorder).ChangeAccess(ctx, []store.Ref{ref}, true, recreate)
-		if !store.IsKind(err, store.KindConflict) || len(changes) != 0 || len(s.grants.ids) != 0 {
-			t.Fatalf("a grant to a secret created meanwhile: %v, changes %v, grants %v", err, changes, s.grants.ids)
+		if !store.IsKind(err, store.KindConflict) || len(changes) != 0 {
+			t.Fatalf("a grant to a secret created meanwhile: %v, changes %v", err, changes)
 		}
 		if _, err := s.backend.Get(ctx, "a/B"); !store.IsKind(err, store.KindNotGranted) {
 			t.Errorf("the secret created meanwhile: %v, want not_granted", err)
@@ -47,7 +46,6 @@ func TestChangeAccessAppliesOnlyToTheSecretListed(t *testing.T) {
 		if err := storetest.SetAccess(ctx, s.backend, "a/B", true); err != nil {
 			t.Fatal(err)
 		}
-		granted := s.grants.ids[0]
 		rename := func(context.Context, string) (string, error) {
 			if err := s.backend.Edit(ctx, "a/B", "a/KEPT", nil, nil); err != nil {
 				t.Fatal(err)
@@ -59,8 +57,8 @@ func TestChangeAccessAppliesOnlyToTheSecretListed(t *testing.T) {
 		if !store.IsKind(err, store.KindConflict) {
 			t.Fatalf("a revoke that left the renamed secret its grant: %v, want conflict", err)
 		}
-		if len(s.grants.ids) != 1 || s.grants.ids[0] != granted {
-			t.Errorf("grants %v", s.grants.ids)
+		if key := s.keys()[s.fake.Order[0]]; key != "a/KEPT#setting+access" {
+			t.Errorf("the renamed secret has the key %q", key)
 		}
 	})
 
@@ -68,8 +66,8 @@ func TestChangeAccessAppliesOnlyToTheSecretListed(t *testing.T) {
 	s := newStack(t)
 	s.add("a/B", "value", store.Details{})
 	approve := func(context.Context, string) (string, error) { return "dialog", nil }
-	if _, _, err := store.New(s.backend, new(storetest.Recorder)).ChangeAccess(ctx, []store.Ref{ref}, true, approve); err != nil || len(s.grants.ids) != 1 {
-		t.Fatalf("an unchanged entry: %v, grants %v", err, s.grants.ids)
+	if _, _, err := store.New(s.backend, new(storetest.Recorder)).ChangeAccess(ctx, []store.Ref{ref}, true, approve); err != nil || s.keys()[s.fake.Order[0]] != "a/B#setting+access" {
+		t.Fatalf("an unchanged entry: %v, with the keys %v", err, s.keys())
 	}
 }
 
@@ -108,11 +106,67 @@ func TestConfirmationStaysWithTheSecret(t *testing.T) {
 	}
 }
 
-// An entry that asks before use says so in its secret's key, which every
-// Mac reading the project sees. Its value leaves the backend only for a read
-// the owner confirmed, writes that keep the entry keep the mark, and only
-// the secret the owner was shown gets it.
-func TestAskBeforeUseTravelsInTheKey(t *testing.T) {
+func TestChangeDecidesFromTheProjectNotTheCopy(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	s.add("a/B", "value", store.Details{})
+	if err := storetest.SetAccess(ctx, s.elsewhere(), "a/B", true); err != nil {
+		t.Fatal(err)
+	}
+	var asked int
+	approve := func(context.Context, string) (string, error) {
+		asked++
+		return "dialog", nil
+	}
+	changes, _, err := store.New(s.backend, new(storetest.Recorder)).ChangeAccess(ctx, []store.Ref{{Namespace: "a", Name: "B"}}, false, approve)
+	if err != nil || asked != 1 || len(changes) != 1 || !changes[0].Changed || s.keys()[s.fake.Order[0]] != "a/B#setting" {
+		t.Errorf("revoking what another Mac granted: %v, asked %d times, changes %+v, with the keys %v", err, asked, changes, s.keys())
+	}
+}
+
+func TestChangeNeedsBitwardenBeforeTheOwnerIsAsked(t *testing.T) {
+	s := newStack(t)
+	s.add("a/B", "value", store.Details{})
+	s.fake.Close()
+	approve := func(context.Context, string) (string, error) {
+		t.Error("the owner was asked")
+		return "dialog", nil
+	}
+	entries := store.New(s.backend, new(storetest.Recorder))
+	for _, granted := range []bool{true, false} {
+		if _, _, err := entries.ChangeAccess(context.Background(), []store.Ref{{Namespace: "a", Name: "B"}}, granted, approve); !store.IsKind(err, store.KindNetwork) {
+			t.Errorf("changing program access to %v: %v, want network", granted, err)
+		}
+	}
+}
+
+func TestKeyFlags(t *testing.T) {
+	for key, want := range map[string]string{
+		"a/B#token":            "a/B#token",
+		"a/B#token+access":     "a/B#token+access",
+		"a/B#token+ask":        "a/B#token+ask",
+		"a/B#token+access+ask": "a/B#token+access+ask",
+		"a/B#token+ask+access": "a/B#token+access+ask",
+
+		"a/B#token+":                  "",
+		"a/B#token+ask+ask":           "",
+		"a/B#token+access+ask+access": "",
+		"a/B#token+ask+later":         "",
+		"a/B#token+ASK":               "",
+		"a/B#+ask":                    "",
+		"a/B+ask#token":               "",
+	} {
+		var written string
+		if account, kind, set, ok := decodeKey(key); ok {
+			written = encodeKey(account, kind, set)
+		}
+		if written != want {
+			t.Errorf("the key %q is written %q, want %q", key, written, want)
+		}
+	}
+}
+
+func TestFlagsTravelInTheKey(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
 	ref := store.Ref{Namespace: "a", Name: "B"}
@@ -120,73 +174,84 @@ func TestAskBeforeUseTravelsInTheKey(t *testing.T) {
 	approve := func(context.Context, string) (string, error) { return "dialog", nil }
 	s.add("a/B", "value", store.Details{Kind: store.ValueToken, Notes: "note"})
 	id := s.fake.Order[0]
-	if err := storetest.SetAccess(ctx, s.backend, "a/B", true); err != nil {
-		t.Fatal(err)
+	other := s.elsewhere()
+	if items, err := other.Items(ctx); err != nil || len(items) != 1 {
+		t.Fatalf("another Mac lists %+v, %v", items, err)
 	}
 
 	if err := entries.ChangeAsk(ctx, ref, true, approve); err != nil || s.keys()[id] != "a/B#token+ask" {
 		t.Fatalf("asking: %v, with the keys %v", err, s.keys())
 	}
+	// The other Mac's snapshot is from before the entry asked.
+	if err := storetest.SetAccess(ctx, other, "a/B", true); err != nil || s.keys()[id] != "a/B#token+access+ask" {
+		t.Fatalf("granting on another Mac: %v, with the keys %v", err, s.keys())
+	}
 	stored := s.fake.Secrets[id]
 	if value, _ := s.fake.Open(stored.Value); value != "value" || stored.ValueChanged {
-		t.Errorf("the change left the value %q, value changed %v", value, stored.ValueChanged)
+		t.Errorf("the changes left the value %q, value changed %v", value, stored.ValueChanged)
 	}
 	if note, _ := s.fake.Open(stored.Note); note != "note" {
-		t.Errorf("the change left the notes %q", note)
+		t.Errorf("the changes left the notes %q", note)
 	}
-	// Another backend learns it from the project.
-	other := s.open(vectorTokenParsed(t))
-	_, _, attributes, err := store.New(other, nil).Listing(ctx)
-	if err != nil || !attributes[ref].AskBeforeUse || attributes[ref].Kind != store.ValueToken {
-		t.Fatalf("another backend lists %+v, %v", attributes[ref], err)
+	s.now = s.now.Add(snapshotFresh)
+	_, _, attributes, err := entries.Listing(ctx)
+	if err != nil || !attributes[ref].ProgramAccess || !attributes[ref].AskBeforeUse || attributes[ref].Kind != store.ValueToken {
+		t.Fatalf("listed %+v, %v", attributes[ref], err)
 	}
 	var unconfirmed *store.Unconfirmed
-	if _, err := other.Read(ctx, []string{"a/B", "a/MISSING"}); !errors.As(err, &unconfirmed) || !maps.Equal(unconfirmed.IDs, map[string]string{"a/B": id}) {
+	if _, err := s.backend.Read(ctx, []string{"a/B", "a/MISSING"}); !errors.As(err, &unconfirmed) || !maps.Equal(unconfirmed.IDs, map[string]string{"a/B": id}) {
 		t.Errorf("read: %v, want a/B unconfirmed", err)
 	}
-	if _, err := other.Get(ctx, "a/B"); !errors.As(err, &unconfirmed) {
+	if _, err := s.backend.Get(ctx, "a/B"); !errors.As(err, &unconfirmed) {
 		t.Errorf("get: %v, want it unconfirmed", err)
 	}
-	if _, err := other.Read(store.WithConfirmed(ctx, map[string]store.Confirmation{"a/MISSING": {How: "window"}}), []string{"a/B"}); !errors.As(err, &unconfirmed) {
+	if _, err := s.backend.Read(store.WithConfirmed(ctx, map[string]store.Confirmation{"a/MISSING": {How: "window"}}), []string{"a/B"}); !errors.As(err, &unconfirmed) {
 		t.Errorf("read confirmed for another entry: %v, want a/B unconfirmed", err)
 	}
 	confirmed := store.WithConfirmed(ctx, map[string]store.Confirmation{"a/B": {ID: unconfirmed.IDs["a/B"], How: "window"}})
-	if values, err := other.Read(confirmed, []string{"a/B"}); err != nil || string(values["a/B"].Value) != "value" {
+	if values, err := s.backend.Read(confirmed, []string{"a/B"}); err != nil || string(values["a/B"].Value) != "value" {
 		t.Errorf("confirmed read: %v, %v", values, err)
 	}
-	if value, err := other.Get(confirmed, "a/B"); err != nil || string(value) != "value" {
+	if value, err := s.backend.Get(confirmed, "a/B"); err != nil || string(value) != "value" {
 		t.Errorf("confirmed get: %q, %v", value, err)
-	}
-	// Without program access a get is refused before anyone is asked.
-	if err := storetest.SetAccess(ctx, other, "a/B", false); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := other.Get(ctx, "a/B"); !store.IsKind(err, store.KindNotGranted) {
-		t.Errorf("get without program access: %v, want not_granted", err)
 	}
 
 	if err := s.backend.Update(ctx, "a/B", []byte("two")); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.backend.Edit(ctx, "a/B", "a/C", nil, &store.Details{Kind: store.ValuePassword}); err != nil || s.keys()[id] != "a/C#password+ask" {
+	if err := s.backend.Edit(ctx, "a/B", "a/C", nil, &store.Details{Kind: store.ValuePassword}); err != nil || s.keys()[id] != "a/C#password+access+ask" {
 		t.Fatalf("after a new value and a rename: %v, with the keys %v", err, s.keys())
 	}
 
 	renamed := store.Ref{Namespace: "a", Name: "C"}
+	if _, _, err := entries.ChangeAccess(ctx, []store.Ref{renamed}, false, approve); err != nil || s.keys()[id] != "a/C#password+ask" {
+		t.Fatalf("revoking: %v, with the keys %v", err, s.keys())
+	}
+	if _, err := s.backend.Get(ctx, "a/C"); !store.IsKind(err, store.KindNotGranted) {
+		t.Errorf("get without program access: %v, want not_granted", err)
+	}
 	if err := entries.ChangeAsk(ctx, renamed, false, approve); err != nil || s.keys()[id] != "a/C#password" {
 		t.Fatalf("no longer asking: %v, with the keys %v", err, s.keys())
 	}
-	recreate := func(context.Context, string) (string, error) {
-		if err := s.backend.Delete(ctx, "a/C"); err != nil {
-			t.Fatal(err)
-		}
-		s.add("a/C", "another", store.Details{})
-		return "dialog", nil
+}
+
+func TestUpdateKeepsTheSecretAndWritesFlagsInOrder(t *testing.T) {
+	s := newStack(t)
+	ctx := context.Background()
+	const key = "demo/TOKEN#token+ask+access"
+	header, err := s.client.Create(ctx, project, key, []byte("first"), "note")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := entries.ChangeAsk(ctx, renamed, true, recreate); !store.IsKind(err, store.KindConflict) {
-		t.Fatalf("a change to a secret created meanwhile: %v, want conflict", err)
+	if err := s.backend.Update(ctx, "demo/TOKEN", []byte("second")); err != nil {
+		t.Fatal(err)
 	}
-	if keys := slices.Collect(maps.Values(s.keys())); !slices.Equal(keys, []string{"a/C#setting"}) {
-		t.Errorf("the server holds the keys %v", keys)
+	if keys := s.keys(); len(keys) != 1 || keys[header.ID] != "demo/TOKEN#token+access+ask" {
+		t.Fatalf("keys after a value update: %v", keys)
+	}
+	other := s.elsewhere()
+	items, err := other.Items(ctx)
+	if err != nil || len(items) != 1 || items[0].Account != "demo/TOKEN" || !items[0].ProgramAccess || !items[0].AskBeforeUse || items[0].Notes != "note" {
+		t.Fatalf("another Mac lists %v, %v", items, err)
 	}
 }

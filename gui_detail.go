@@ -35,7 +35,7 @@ func (g *gui) detail(c *ui.Context) {
 			}
 		case g.entry != (entryID{}):
 			slot()
-			if ui.Button(c, "Edit").MinWidth(toolbarButtonWidth).Height(28).Disabled(g.writing(g.entry)).Clicked() {
+			if ui.Button(c, "Edit").MinWidth(toolbarButtonWidth).Height(28).Disabled(!g.canEdit(g.entry)).Clicked() {
 				g.openEdit(g.entry)
 			}
 		default:
@@ -103,6 +103,13 @@ func (g *gui) entryCard(c *ui.Context, id entryID) {
 	fields = append(fields,
 		func() { cardField(c, "Namespace", cuttable(ref.Namespace, "", &g.namespaceText)) },
 		func() { cardField(c, "Name", cuttable(ref.Name, monospace, &g.nameText)) },
+	)
+	if attributes.Conflict != nil {
+		card(c, fields...)
+		showConflict(c, attributes.Conflict)
+		return
+	}
+	fields = append(fields,
 		func() { cardField(c, "Kind", func() { line(kindLabel(kind), "") }) },
 		func() {
 			cardField(c, "Value", func() {
@@ -156,6 +163,10 @@ func (g *gui) entryCard(c *ui.Context, id entryID) {
 		local, remote string
 	}{id, attributes.ID, attributes.Tag}
 	card(c.Key(key), fields...)
+}
+
+func showConflict(c *ui.Context, conflict error) {
+	ui.Text(c, sentence(conflict)+" Give each a different name before the # in Bitwarden, then choose Sync Now in Settings.").TextColor(c.Theme().Danger)
 }
 
 // settingSwitch shows and changes one of the two things the owner decides
@@ -294,7 +305,10 @@ func (g *gui) formCard(c *ui.Context, submitting bool) {
 			}).Error(f.err.on("value"))
 		},
 	)
-	if f.from != (entryID{}) {
+	attributes := g.attributes(f.from)
+	if attributes.Conflict != nil {
+		showConflict(c, attributes.Conflict)
+	} else if f.from != (entryID{}) {
 		// Keep the two switches' states read-only here: saving must not
 		// overwrite a concurrent change. The rows preserve the detail layout.
 		readOnly := func(label string, action writeAction, on bool) func() {
@@ -305,7 +319,6 @@ func (g *gui) formCard(c *ui.Context, submitting bool) {
 				})
 			}
 		}
-		attributes := g.attributes(f.from)
 		fields = append(fields,
 			readOnly("Program access", accessWrite, attributes.ProgramAccess),
 			readOnly("Ask before use", askWrite, attributes.AskBeforeUse))
@@ -322,7 +335,7 @@ func (g *gui) formCard(c *ui.Context, submitting bool) {
 		ui.Text(c, f.err.message).TextColor(t.Danger)
 	}
 	if f.from != (entryID{}) {
-		if ui.Button(c, "Delete").AlignSelf(ui.End).TextColor(t.Danger).Disabled(g.write != nil).Clicked() {
+		if ui.Button(c, "Delete").AlignSelf(ui.End).TextColor(t.Danger).Disabled(!g.canWrite(f.from)).Clicked() {
 			g.askDelete(f.from)
 		}
 	}

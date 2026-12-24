@@ -36,7 +36,11 @@ func (g *gui) read(id entryID, action string, use func(value []byte)) {
 				g.showAlert(fmt.Sprintf("Couldn’t Read “%s”", id.ref.Name), err)
 				return
 			}
-			if !g.attributes(id).Modified.Equal(modified) {
+			a := g.attributes(id)
+			if a.Conflict != nil {
+				return
+			}
+			if !a.Modified.Equal(modified) {
 				g.read(id, action, use)
 				return
 			}
@@ -118,7 +122,7 @@ func (g *gui) openEdit(id entryID) {
 }
 
 func (g *gui) canEdit(id entryID) bool {
-	return id != (entryID{}) && !g.writing(id) && (!g.form.open || g.form.from != id)
+	return id != (entryID{}) && g.available(id) && (!g.form.open || g.form.from != id)
 }
 
 func (g *gui) edit(id entryID) {
@@ -253,9 +257,7 @@ func (g *gui) submitting() bool {
 	return g.form.open && g.write != nil && g.write.action == submitWrite && g.write.form == g.form.id
 }
 
-// canSubmit reports whether the form's primary action is available: the
-// form would write something, and no other write runs.
-func (g *gui) canSubmit() bool { return g.form.ready() && g.write == nil }
+func (g *gui) canSubmit() bool { return g.form.ready() && g.canWrite(g.form.from) }
 
 // leave runs then, which replaces the form, at once or, when the form holds
 // unsaved changes, once the user has answered for them.

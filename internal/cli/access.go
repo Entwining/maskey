@@ -15,8 +15,7 @@ func grantCommand(env *Env) *cobra.Command {
 		Use:   "grant [--store <name>] [--json] <namespace>/<NAME>...",
 		Short: "Give entries program access for mk get",
 		Long: `Grant entries program access, so that mk get writes their values for any
-program that can run mk. Only the owner of this Mac grants it: macOS asks
-for their login password, Touch ID, or Apple Watch.`,
+program that can run mk and reach the store.`,
 		Example: "  mk grant anthropic/ANTHROPIC_API_KEY",
 	})
 }
@@ -26,8 +25,7 @@ func revokeCommand(env *Env) *cobra.Command {
 		Use:   "revoke [--store <name>] [--json] <namespace>/<NAME>...",
 		Short: "Take program access away from entries",
 		Long: `Revoke entries' program access, so that mk get refuses them again. mk run
-is unaffected. Like granting, revoking asks the owner of this Mac for their
-login password, Touch ID, or Apple Watch.`,
+is unaffected.`,
 		Example: "  mk revoke anthropic/ANTHROPIC_API_KEY",
 	})
 }
@@ -39,12 +37,16 @@ func accessCommand(env *Env, granted bool, cmd *cobra.Command) *cobra.Command {
 	}
 	cmd.Long += `
 
-One approval covers further grants and revokes by mk for 5 minutes; mk
-notes on stderr when a change needed no dialog. Entries already in the
-requested state are reported unchanged and need no approval. Cancelling
-the dialog, or interrupting mk while it is open, changes nothing; once the
-owner approves, mk finishes the changes. They go through the Maskey
-service that mk setup installs.
+A change syncs with the entry. For Bitwarden, mk needs a live connection
+and changes the secret's key. Project writers can change access directly.
+Another Mac sees the new setting when it refreshes the store.
+
+Maskey asks the owner to approve with a login password, Touch ID or Apple
+Watch. One approval covers further grants and revokes by mk for 5 minutes.
+When mk reuses it, it reports that on stderr or in JSON. Entries already
+in the requested state need no approval. Cancelling the dialog or
+interrupting mk while it is open changes nothing. After approval, the
+Maskey service installed by mk setup finishes the changes even if mk stops.
 
 Each reference may appear once. mk changes entries in argument order and
 stops at the first failure. Earlier changes remain.`

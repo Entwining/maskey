@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -200,25 +199,7 @@ func TestBackendCloseEndsAQueuedRead(t *testing.T) {
 	}
 }
 
-// timelyGrants are grants that, like the Keychain item that holds them, are
-// read once a request has time and from memory after.
-type timelyGrants struct {
-	*memoryGrants
-	loaded bool
-}
-
-func (g *timelyGrants) Granted(ctx context.Context) ([]string, error) {
-	if !g.loaded && ctx.Err() != nil {
-		return nil, &store.Error{Kind: store.KindCancelled, Message: "cancelled"}
-	}
-	g.loaded = true
-	return g.memoryGrants.Granted(ctx)
-}
-
-// A request that gives up waiting for an earlier one to finish with
-// Bitwarden has done nothing: a read answers from its snapshot, with the
-// grants, as when Bitwarden cannot be reached, and a write fails without
-// reaching Bitwarden.
+// A deadline can fall back to a snapshot only for ordinary reads.
 func TestBackendRequestStopsWaitingAtItsDeadline(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
@@ -227,9 +208,9 @@ func TestBackendRequestStopsWaitingAtItsDeadline(t *testing.T) {
 	if err := storetest.SetAccess(ctx, s.backend, "a/B", true); err != nil {
 		t.Fatal(err)
 	}
+	writes := s.fake.Count("PUT /secrets/" + id)
 	s.now = s.now.Add(snapshotFresh)
 	backend, entered, release := s.holding(indexPath)
-	backend.grants = &timelyGrants{memoryGrants: s.grants}
 	finished := s.start(func() error { return backend.Refresh(ctx) })
 	await(t, entered)
 
@@ -269,16 +250,24 @@ func TestBackendRequestStopsWaitingAtItsDeadline(t *testing.T) {
 		}
 	}
 	for ctx, want := range map[context.Context]store.Kind{deadline(): store.KindNetwork, cancelled(): store.KindCancelled} {
-		err := answered(s, "a write that gave up", func() error { return backend.Update(ctx, "a/B", []byte("next")) })
-		if !store.IsKind(err, want) || !strings.Contains(err.Error(), "nothing was done") {
-			t.Errorf("a write that gave up: %v, want %s", err, want)
+		for name, request := range map[string]func() error{
+			"a write": func() error { return backend.Update(ctx, "a/B", []byte("next")) },
+			"a listing for a change": func() error {
+				_, err := backend.Items(store.WithCurrent(ctx))
+				return err
+			},
+		} {
+			err := answered(s, name+" that gave up", request)
+			if !store.IsKind(err, want) || !strings.Contains(err.Error(), "nothing was done") {
+				t.Errorf("%s that gave up: %v, want %s", name, err, want)
+			}
 		}
 	}
 	release()
 	if err := <-finished; err != nil {
 		t.Fatal(err)
 	}
-	if n := s.fake.Count("PUT /secrets/" + id); n != 0 {
+	if n := s.fake.Count("PUT /secrets/"+id) - writes; n != 0 {
 		t.Errorf("%d writes that gave up reached Bitwarden", n)
 	}
 }
@@ -316,56 +305,8 @@ func TestBackendReadThatGaveUpStartsNoPause(t *testing.T) {
 	}
 }
 
-// A read decides with the program access as it is once it has the entries:
-// a revoke that completed while it waited for Bitwarden ends a get with
-// not_granted, and a listing shows the access revoked.
-func TestBackendReadsTheGrantsAfterItsWait(t *testing.T) {
-	ctx := context.Background()
-	for name, read := range map[string]func(*Backend) error{
-		"a get": func(b *Backend) error {
-			if _, err := b.Get(ctx, "a/B"); !store.IsKind(err, store.KindNotGranted) {
-				return fmt.Errorf("got %v, want not_granted", err)
-			}
-			return nil
-		},
-		"a listing": func(b *Backend) error {
-			items, err := b.Items(ctx)
-			if err == nil && (len(items) != 1 || items[0].ProgramAccess) {
-				return fmt.Errorf("listed %+v, want the access revoked", items)
-			}
-			return err
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := newStack(t)
-			s.add("a/B", "value", store.Details{})
-			id := s.fake.Order[0]
-			if err := storetest.SetAccess(ctx, s.backend, "a/B", true); err != nil {
-				t.Fatal(err)
-			}
-			s.now = s.now.Add(snapshotFresh)
-			backend, entered, release := s.holding(indexPath)
-			finished := s.start(func() error { return read(backend) })
-			await(t, entered)
-			// A revoke the saved copy answers waits for no turn.
-			revoked := answered(s, "a revoke", func() error {
-				return backend.SetProgramAccess(store.WithSaved(ctx), "a/B", id, false)
-			})
-			if revoked != nil {
-				t.Fatal(revoked)
-			}
-			release()
-			if err := <-finished; err != nil {
-				t.Error(err)
-			}
-		})
-	}
-}
-
-// Close does not wait for an exchange with Bitwarden, which, once it ends,
-// leaves neither a snapshot nor a change to the grants behind: the store
-// may be gone, or the name another connection's. A write still reports
-// what Bitwarden did.
+// Once closed, this name can belong to another connection. The writer
+// still needs its result, but must not install a snapshot.
 func TestBackendClosedDuringAnExchangeKeepsNothing(t *testing.T) {
 	ctx := context.Background()
 	for name, test := range map[string]struct {
@@ -385,10 +326,6 @@ func TestBackendClosedDuringAnExchangeKeepsNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			s := newStack(t)
 			s.add("a/B", "value", store.Details{})
-			if err := storetest.SetAccess(ctx, s.backend, "a/B", true); err != nil {
-				t.Fatal(err)
-			}
-			granted := slices.Clone(s.grants.ids)
 			s.now = s.now.Add(snapshotFresh)
 			backend, entered, release := s.holding(test.hold(s.fake.Order[0]))
 			finished := s.start(func() error { return test.run(backend) })
@@ -407,9 +344,6 @@ func TestBackendClosedDuringAnExchangeKeepsNothing(t *testing.T) {
 			}
 			if _, err := os.Stat(s.path); err == nil {
 				t.Error("a closed backend wrote its snapshot")
-			}
-			if !slices.Equal(s.grants.ids, granted) {
-				t.Errorf("a closed backend changed the grants to %v", s.grants.ids)
 			}
 		})
 	}

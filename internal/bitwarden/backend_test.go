@@ -3,6 +3,7 @@ package bitwarden
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"os"
@@ -19,25 +20,12 @@ import (
 
 const indexRoute = "GET /projects/" + project + "/secrets"
 
-type memoryGrants struct{ ids []string }
-
-func (g *memoryGrants) Granted(context.Context) ([]string, error) { return slices.Clone(g.ids), nil }
-
-func (g *memoryGrants) Set(_ context.Context, id string, granted bool) error {
-	g.ids = slices.DeleteFunc(g.ids, func(other string) bool { return other == id })
-	if granted {
-		g.ids = append(g.ids, id)
-	}
-	return nil
-}
-
 // stack is a backend over the fake server, with a clock the test moves.
 type stack struct {
 	t       *testing.T
 	fake    *fakeServer
 	client  *Client
 	backend *Backend
-	grants  *memoryGrants
 	path    string
 	now     time.Time
 	// running are the goroutines a test started, which its end waits for.
@@ -48,7 +36,7 @@ func newStack(t *testing.T) *stack {
 	t.Helper()
 	fake, client := newFake(t)
 	s := &stack{
-		t: t, fake: fake, client: client, grants: &memoryGrants{},
+		t: t, fake: fake, client: client,
 		path: filepath.Join(t.TempDir(), "stores", "bitwarden", "snapshot"),
 		now:  time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
 	}
@@ -56,10 +44,18 @@ func newStack(t *testing.T) *stack {
 	return s
 }
 
-// open returns a backend as another process would start it: with a client
-// that has not signed in, over the same snapshot file and grants.
+// A new process reuses this Mac's snapshot.
 func (s *stack) open(token *Token) *Backend {
-	backend := NewBackend(clientOf(s.fake, token), project, s.path, s.grants, NewTurn())
+	return s.at(s.path, token)
+}
+
+// Another Mac shares the project but has a separate snapshot.
+func (s *stack) elsewhere() *Backend {
+	return s.at(filepath.Join(s.t.TempDir(), "snapshot"), vectorTokenParsed(s.t))
+}
+
+func (s *stack) at(path string, token *Token) *Backend {
+	backend := NewBackend(clientOf(s.fake, token), project, path, NewTurn())
 	backend.now = func() time.Time { return s.now }
 	return backend
 }
@@ -189,13 +185,11 @@ func TestBackendReadsOfflineFromTheSnapshot(t *testing.T) {
 	if items, err := offline.Items(ctx); err != nil || len(items) != 1 || items[0].Notes != "the-notes" {
 		t.Errorf("offline items %+v, %v", items, err)
 	}
-	if err := storetest.SetAccess(ctx, offline, "github/GITHUB_TOKEN", false); err != nil || len(s.grants.ids) != 0 {
-		t.Errorf("offline revoke: %v, grants %v", err, s.grants.ids)
-	}
 	for name, err := range map[string]error{
 		"add":    offline.Add(ctx, "github/OTHER", []byte("v"), store.Details{}),
 		"update": offline.Update(ctx, "github/GITHUB_TOKEN", []byte("v")),
 		"edit":   offline.Edit(ctx, "github/GITHUB_TOKEN", "github/OTHER", nil, nil),
+		"revoke": storetest.SetAccess(ctx, offline, "github/GITHUB_TOKEN", false),
 		"delete": offline.Delete(ctx, "github/GITHUB_TOKEN"),
 	} {
 		if !store.IsKind(err, store.KindNetwork) {
@@ -370,15 +364,14 @@ func TestBackendLeavesASecretMovedToAnotherProject(t *testing.T) {
 	}
 }
 
-// A backend this Mac closed, as with its store removed, neither reads the
-// project nor changes its grants for a request that took it before.
 func TestBackendClosed(t *testing.T) {
 	s := newStack(t)
 	ctx := context.Background()
 	s.add("a/B", "value", store.Details{})
+	id := s.fake.Order[0]
 	s.backend.Close()
-	if err := s.backend.SetProgramAccess(ctx, "a/B", "", true); !store.IsKind(err, store.KindConflict) || len(s.grants.ids) != 0 {
-		t.Errorf("grant: %v, grants %v", err, s.grants.ids)
+	if err := s.backend.SetProgramAccess(ctx, "a/B", id, true); !store.IsKind(err, store.KindConflict) || s.keys()[id] != "a/B#setting" {
+		t.Errorf("grant: %v, with the keys %v", err, s.keys())
 	}
 	if _, err := s.read(s.backend, "a/B"); !store.IsKind(err, store.KindConflict) {
 		t.Errorf("read: %v", err)
@@ -397,9 +390,6 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 	if err != nil || len(items) != 1 || items[0].Account != "github/TOKEN" {
 		t.Fatalf("items %+v, %v", items, err)
 	}
-	if err := storetest.SetAccess(ctx, s.backend, "github/TOKEN", true); err != nil {
-		t.Fatal(err)
-	}
 	if err := s.backend.SetAskBeforeUse(ctx, "github/TOKEN", items[0].ID, true); err != nil {
 		t.Fatal(err)
 	}
@@ -407,7 +397,8 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 		t.Errorf("read secrets that are not entries: %v, %v", values, err)
 	}
 
-	if _, err := s.client.Create(ctx, project, "github/TOKEN#password", []byte("other"), ""); err != nil {
+	second, err := s.client.Create(ctx, project, "github/TOKEN#password+access", []byte("other"), "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	s.now = s.now.Add(snapshotFresh)
@@ -425,11 +416,16 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 	// The grant one of the secrets has still shows, and a revoke fails
 	// rather than leave it for when the name is one secret's again. That
 	// one of them asks does not show, since the other does not.
-	if items, err := s.backend.Items(ctx); err != nil || len(items) != 1 || !items[0].ProgramAccess || items[0].AskBeforeUse {
-		t.Errorf("items %+v, %v", items, err)
+	items, err = s.backend.Items(ctx)
+	if err != nil || len(items) != 1 || !items[0].ProgramAccess || items[0].AskBeforeUse {
+		t.Fatalf("items %+v, %v", items, err)
 	}
-	if err := storetest.SetAccess(ctx, s.backend, "github/TOKEN", false); !store.IsKind(err, store.KindConflict) || len(s.grants.ids) != 1 {
-		t.Errorf("revoke of an entry two secrets name: %v, grants %v", err, s.grants.ids)
+	wire, err := json.Marshal(items)
+	if err != nil || !bytes.Contains(wire, []byte(`"conflict"`)) || bytes.Contains(wire, []byte(items[0].ID)) {
+		t.Errorf("listing sent to the client: %s, %v", wire, err)
+	}
+	if err := storetest.SetAccess(ctx, s.backend, "github/TOKEN", false); !store.IsKind(err, store.KindConflict) || s.keys()[second.ID] != "github/TOKEN#password+access" {
+		t.Errorf("revoke of an entry two secrets name: %v, keys %v", err, s.keys())
 	}
 	// The store's other entries stay usable, and the listing still shows
 	// the entry that needs repair.
@@ -491,8 +487,8 @@ func TestBackendGrantsBelongToTheSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.add("a/C", "again", store.Details{})
-	if _, err := s.backend.Get(ctx, "a/C"); !store.IsKind(err, store.KindNotGranted) || len(s.grants.ids) != 0 {
-		t.Errorf("get of a recreated entry: %v, grants %v", err, s.grants.ids)
+	if _, err := s.backend.Get(ctx, "a/C"); !store.IsKind(err, store.KindNotGranted) {
+		t.Errorf("get of a recreated entry: %v", err)
 	}
 }
 

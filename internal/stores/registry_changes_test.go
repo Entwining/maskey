@@ -13,7 +13,6 @@ import (
 
 	"github.com/Entwining/maskey/internal/bitwarden/bitwardentest"
 	"github.com/Entwining/maskey/internal/store"
-	"github.com/Entwining/maskey/internal/store/storetest"
 )
 
 // hold makes r's requests to a path containing path wait until release is
@@ -239,7 +238,7 @@ func (l failingDelete) LocalDelete(ctx context.Context, account string) error {
 // named, so that removing it again finishes.
 func TestRemoveReportsAStepThatFailed(t *testing.T) {
 	for step, obstruct := range map[string]func(t *testing.T, f *fixture, r *Registry) (clear func()){
-		"its entries' program access could not be removed": func(_ *testing.T, f *fixture, r *Registry) func() {
+		"the program access an earlier version kept on this Mac could not be removed": func(_ *testing.T, f *fixture, r *Registry) func() {
 			r.local = failingDelete{f.local, "grants/bitwarden"}
 			return func() { r.local = f.local }
 		},
@@ -309,11 +308,6 @@ func TestStoreChangesDoNotWaitForBitwarden(t *testing.T) {
 			if err := backend.Add(ctx, "a/B", []byte("value"), store.Details{}); err != nil {
 				t.Fatal(err)
 			}
-			if err := storetest.SetAccess(ctx, backend, "a/B", true); err != nil {
-				t.Fatal(err)
-			}
-			grants := slices.Clone(f.local["grants/bitwarden"])
-
 			r := f.registry()
 			entered, release, running := hold(t, f, r, "/secrets/delete")
 			backend, err := r.Backend(ctx, "bitwarden", target)
@@ -339,13 +333,6 @@ func TestStoreChangesDoNotWaitForBitwarden(t *testing.T) {
 			}
 			if _, err := os.Stat(filepath.Join(f.dir, "stores", "bitwarden")); err == nil {
 				t.Error("the old connection's snapshot was written after the change")
-			}
-			kept, ok := f.local["grants/bitwarden"]
-			switch {
-			case name == "a removal" && ok:
-				t.Error("the removed store's grants were written again")
-			case name == "a token replacement" && !slices.Equal(kept, grants):
-				t.Errorf("the grants the store keeps changed to %s", kept)
 			}
 		})
 	}

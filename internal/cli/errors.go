@@ -261,6 +261,15 @@ func recovery(env *Env, cmd *cobra.Command, err error, e *store.Error) string {
 	case e.Kind == store.KindUncertain && cmd.HasParent() && cmd.Parent().Name() == "store":
 		return "run mk store list to see whether the change was made, then repeat the command if it was not"
 	case e.Kind == store.KindUncertain && (cmd.Name() == "grant" || cmd.Name() == "revoke"):
+		if env.connection.Type == stores.Bitwarden {
+			// A list alone can use an offline copy. Check the same store
+			// that was synced even if the default changes in between.
+			list := "mk list"
+			if env.storeArg == "" {
+				list += " --store " + env.connection.ID
+			}
+			return "once the batch has stopped, wait for mk store sync " + env.connection.ID + " to succeed, then check conflict and program_access for each entry in " + list + " --json before retrying"
+		}
 		return "check program_access in mk list --json before repeating the change"
 	case e.Kind == store.KindNotGranted && e.Ref != nil:
 		return "use mk run " + e.Ref.String() + " -- <command>, or ask the owner to grant program access"

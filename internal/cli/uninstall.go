@@ -31,10 +31,10 @@ mk lists what it will remove and asks once. Type y or yes and press
 Return to confirm, ignoring case. Without terminal stdin, --yes is
 required. Use it only when the owner asked to uninstall Maskey.
 
-A Bitwarden store goes first, with its access token and its entries'
-program access, which are in this Mac's Keychain: if one cannot be
-removed, or the store configuration cannot be read, uninstall stops there,
-so that a later uninstall still finds it.
+A Bitwarden store goes first, with its access token, which is in this
+Mac's Keychain: if one cannot be removed, or the store configuration
+cannot be read, uninstall stops there, so that a later uninstall still
+finds it.
 
 Entries stay in iCloud Keychain on every Mac, and in Bitwarden: delete them
 with mk delete first if they are no longer wanted. Maskey.app stays too; move it
@@ -205,7 +205,7 @@ func remoteStores(ctx context.Context, env *Env) ([]string, error) {
 }
 
 func storeItem(id string) string {
-	return "store " + id + ", with its access token and program access"
+	return "store " + id + ", with its access token"
 }
 
 // removals are the items besides the Maskey service, given its rows,

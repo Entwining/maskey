@@ -188,7 +188,6 @@ func TestBackendOfAStore(t *testing.T) {
 		t.Errorf("the entry went to iCloud Keychain (%d items) or not to Bitwarden (%d secrets)", len(items), len(f.fake.Secrets))
 	}
 
-	// The grant and the snapshot outlast the process, and need no network.
 	f.fake.Close()
 	later, err := f.registry().Backend(ctx, "bitwarden", target)
 	if err != nil {
@@ -196,9 +195,6 @@ func TestBackendOfAStore(t *testing.T) {
 	}
 	if value, err := later.Get(ctx, "github/GITHUB_TOKEN"); string(value) != "value" || err != nil {
 		t.Errorf("a later process, offline, got %q, %v", value, err)
-	}
-	if err := storetest.SetAccess(ctx, later, "github/GITHUB_TOKEN", false); err != nil || string(f.local["grants/bitwarden"]) != "[]" {
-		t.Errorf("revoke: %v, leaving the grants %s", err, f.local["grants/bitwarden"])
 	}
 
 	delete(f.local, "token/bitwarden")
@@ -216,9 +212,6 @@ func TestRemoveForgetsTheStoreOnThisMacOnly(t *testing.T) {
 	}
 	backend, _ := r.Backend(ctx, "bitwarden", target)
 	if err := backend.Add(ctx, "a/B", []byte("value"), store.Details{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := storetest.SetAccess(ctx, backend, "a/B", true); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.SetDefault(ctx, "bitwarden"); err != nil {
@@ -241,6 +234,7 @@ func TestRemoveForgetsTheStoreOnThisMacOnly(t *testing.T) {
 		t.Error("a removal that names no store removed a snapshot")
 	}
 
+	f.local["grants/bitwarden"] = []byte("[]")
 	if err := r.Remove(ctx, "bitwarden", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -389,15 +383,12 @@ func TestSetTokenRejectsAStaleTargetBeforeSigningIn(t *testing.T) {
 // arrived does.
 type lostAnswer struct {
 	memoryLocal
-	// ended, when set, ends the request's context as the write is lost.
 	ended context.CancelFunc
 }
 
 func (l lostAnswer) LocalSet(ctx context.Context, account string, value []byte) error {
 	_ = l.memoryLocal.LocalSet(ctx, account, value)
-	if l.ended != nil {
-		l.ended()
-	}
+	l.ended()
 	return &store.Error{Kind: store.KindUncertain, Message: "the write may have happened"}
 }
 
@@ -409,26 +400,37 @@ func (l lostAnswer) LocalDelete(ctx context.Context, account string) error {
 	return l.memoryLocal.LocalDelete(ctx, account)
 }
 
-// After a write of program access that may have happened, the next use
-// reads the Keychain item instead of answering from what was known before.
-func TestGrantsReadAgainAfterAnUncertainWrite(t *testing.T) {
+func TestProgramAccessKeptOnThisMacGrantsNothing(t *testing.T) {
+	f := newFixture(t)
 	ctx := context.Background()
-	local := memoryLocal{"grants/work": []byte(`["id-1"]`)}
-	g := &grants{local: lostAnswer{memoryLocal: local}, account: "grants/work"}
-	if ids, err := g.Granted(ctx); err != nil || !slices.Equal(ids, []string{"id-1"}) {
-		t.Fatalf("granted %v, %v", ids, err)
+	r := f.registry()
+	if _, err := r.Add(ctx, bitwardenToken()); err != nil {
+		t.Fatal(err)
 	}
-	if err := g.Set(ctx, "id-1", false); !store.IsKind(err, store.KindUncertain) {
-		t.Fatalf("revoke: %v", err)
+	backend, _ := r.Backend(ctx, "bitwarden", target)
+	if err := backend.Add(ctx, "a/B", []byte("value"), store.Details{}); err != nil {
+		t.Fatal(err)
 	}
-	if ids, err := g.Granted(ctx); err != nil || len(ids) != 0 {
-		t.Errorf("granted %v, %v after a revoke that reached the Keychain", ids, err)
+	earlier := `["` + f.fake.Order[0] + `"]`
+	f.local["grants/bitwarden"] = []byte(earlier)
+
+	later, err := f.registry().Backend(ctx, "bitwarden", target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := later.Get(ctx, "a/B"); !store.IsKind(err, store.KindNotGranted) {
+		t.Errorf("get: %v, want not_granted", err)
+	}
+	if items, err := later.Items(ctx); err != nil || len(items) != 1 || items[0].ProgramAccess {
+		t.Errorf("items %+v, %v", items, err)
+	}
+	if kept := string(f.local["grants/bitwarden"]); kept != earlier {
+		t.Errorf("the item holds %q, want it as the earlier Maskey left it", kept)
 	}
 }
 
 // A request that took the store's backend before the store was removed, as
-// one waiting for the owner's approval, leaves no program access for a
-// store connected under the name again.
+// one waiting for the owner's approval, changes nothing in its project.
 func TestRemoveEndsTheBackendARequestHolds(t *testing.T) {
 	f := newFixture(t)
 	ctx := context.Background()
@@ -446,11 +448,9 @@ func TestRemoveEndsTheBackendARequestHolds(t *testing.T) {
 	if err := r.Remove(ctx, "bitwarden", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := storetest.SetAccess(ctx, held, "a/B", true); !store.IsKind(err, store.KindConflict) {
-		t.Errorf("a grant after the removal: %v", err)
-	}
-	if _, kept := f.local["grants/bitwarden"]; kept {
-		t.Error("the removed store has program access again")
+	id := f.fake.Order[0]
+	if err := held.SetProgramAccess(ctx, "a/B", id, true); !store.IsKind(err, store.KindConflict) || f.fake.Count("PUT /secrets/"+id) != 0 {
+		t.Errorf("a grant after the removal: %v, after %d writes to the project", err, f.fake.Count("PUT /secrets/"+id))
 	}
 }
 

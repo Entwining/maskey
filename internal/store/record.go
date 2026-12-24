@@ -22,9 +22,17 @@ type contextKey int
 const (
 	fallbackKey contextKey = iota
 	replacingKey
-	savedKey
+	listingKey
 	confirmedKey
 	selectionKey
+)
+
+// Use one key so a listing cannot require both the saved and live versions.
+type listingSource int
+
+const (
+	sourceSaved listingSource = iota + 1
+	sourceCurrent
 )
 
 // WithFallback marks the operations made with ctx as tried here first: one
@@ -52,13 +60,22 @@ func Replacing(ctx context.Context) bool {
 // window has entries to show while the current ones are read. A store with
 // no copy answers KindNotFound.
 func WithSaved(ctx context.Context) context.Context {
-	return context.WithValue(ctx, savedKey, true)
+	return context.WithValue(ctx, listingKey, sourceSaved)
 }
 
 // Saved reports whether ctx is WithSaved's.
 func Saved(ctx context.Context) bool {
-	saved, _ := ctx.Value(savedKey).(bool)
-	return saved
+	return ctx.Value(listingKey) == sourceSaved
+}
+
+// WithCurrent requires a live listing. Otherwise a stale grant can
+// make a change on another Mac look like a no-op here.
+func WithCurrent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, listingKey, sourceCurrent)
+}
+
+func Current(ctx context.Context) bool {
+	return ctx.Value(listingKey) == sourceCurrent
 }
 
 // RecordFailure enters in the activity record an operation that ended with

@@ -90,7 +90,9 @@ Every write saves the file's previous bytes under `~/Library/Caches/io.github.en
 
 `mk run` needs no Program access grant. Turn on an entry's Program access switch only for a consumer that needs its raw value. Configure the consumer to capture `mk get --store <name> <namespace>/<NAME>` itself, naming the store so that a change of default does not give it another credential. `mk get` refuses terminal stdout. Even with `--json`, success writes the raw value without an added newline. A grant applies to any program that can run `mk get` and reach the store, including through the service. New entries start without a grant.
 
-A change requires macOS owner authentication with your login password, Touch ID, or Apple Watch. An approval can be reused for five minutes. The CLI, the window's iCloud changes, and the window's Bitwarden changes each keep a separate approval. An entry already in the requested state needs none. Interrupting `mk grant` or `mk revoke` withdraws a pending approval. After approval, interrupting the client does not cancel the write. Replacing, editing, or renaming an entry preserves its grant.
+Changing a grant in Maskey requires macOS owner authentication with your login password, Touch ID, or Apple Watch. An approval can be reused for five minutes. The CLI, the window's iCloud changes, and the window's Bitwarden changes each keep a separate approval. An entry already in the requested state needs none. Interrupting `mk grant` or `mk revoke` withdraws a pending approval. After approval, interrupting the client does not cancel the write. Replacing, editing, or renaming an entry preserves its grant.
+
+A grant syncs with the entry. Bitwarden project writers can also change access directly. Other Macs see that change after their next successful refresh. See [Upgrade](install.md#upgrade) for grants made before 0.0.17.
 
 ## Ask before use
 
@@ -104,7 +106,7 @@ The switch is independent of Program access, which decides whether `mk get` give
 
 Only the window changes the switch, after the owner authentication that Program access requires. `mk` has no command for it, so a program cannot ask you to turn it off. Replacing, editing, or renaming an entry keeps the setting. Asking needs [the Maskey service](install.md#set-up-the-command-line), which shows the window; without it, using such an entry fails with `unavailable`. `mk list --json` shows `ask_before_use`.
 
-The setting belongs to the entry and syncs with it through iCloud Keychain or the Bitwarden project, so the entry asks on every Mac. Update Maskey on each of them first. A version before 0.0.17 does not ask for an iCloud entry and clears the setting when it changes that entry's Program access. It does not list a Bitwarden entry that asks, so do not create that name again from such a Mac: the project would hold two secrets for one entry, which fail with `conflict` until you give the secrets distinct names in Bitwarden.
+Ask before use syncs through iCloud Keychain or when a Mac refreshes its Bitwarden store. A version before 0.0.17 does not ask for an iCloud entry and clears the setting when it changes that entry's Program access. After a refresh it ignores Bitwarden entries with either switch on. It still honors local grants for entries with both switches off, even if you turned them off on another Mac. [Upgrade every Mac](install.md#upgrade) before changing either switch. Recreating an apparently missing entry can cause a [conflict](#stores).
 
 ## Stores
 
@@ -121,13 +123,19 @@ Adding a store leaves the default unchanged. Entry commands use this Mac's defau
 
 When several stores are connected, use the Stores Shown button at the end of the sidebar's first item to show one store or All Stores. Your chosen namespace and entry stay selected while their store is shown. All Stores groups namespaces and search results by store. To add an empty store's first entry, choose it in the New Entry form.
 
-In Bitwarden, `github/GITHUB_TOKEN#token` is the secret for the Token entry `github/GITHUB_TOKEN`, and `github/GITHUB_TOKEN#token+ask` once the entry [asks before use](#ask-before-use). Its note holds the entry's notes. Secrets without a valid Maskey reference and kind are ignored. Two secrets naming the same entry cause `conflict` until one is renamed or deleted in Bitwarden. When two Macs change the same entry, the later write replaces the earlier one.
+In Bitwarden, switching on [Program access](#program-access) changes `github/GITHUB_TOKEN#token` to `github/GITHUB_TOKEN#token+access`. Turning on [Ask before use](#ask-before-use) as well gives `github/GITHUB_TOKEN#token+access+ask`. Turning off either switch removes its suffix. The Maskey reference stays `github/GITHUB_TOKEN`. The secret ID, value and notes stay the same. A tool that looks up the exact Bitwarden key will stop finding the old name. Where possible, use the secret ID or the Maskey reference instead.
 
-Reads can reuse a snapshot less than five minutes old or fall back to [the saved copy during an outage](security.md#bitwarden-stores). Choose Sync Now in Settings or run `mk store sync <name>` for a fresh copy on this Mac. After an upgrade that changes the snapshot format, each Mac needs one successful refresh per store before it can read offline. Creating, editing, renaming, and deleting Bitwarden entries require a live connection. These writes are never queued. Program access belongs to this Mac and can be changed offline for a cached entry.
+Maskey ignores keys with an invalid reference, kind or suffix. If two keys name one Maskey entry, the window hides both switches and `mk list --json` marks the row with `"conflict":true`. The row reports `program_access` as true if any secret grants it and `ask_before_use` as true only if all of them ask. Operations on that entry fail with `conflict`. Give each secret a different reference before the `#` in Bitwarden.
 
-To rotate a token, choose Replace Access Token… in the store's Settings menu or run `mk store token <name>`. The new token must reach the same project. The store keeps its name and grants. Both `mk store add` and `mk store token` check local settings before reading a token. They prompt with input hidden when stdin is a terminal. From a pipe or file, pass `--stdin`.
+If you lose the reply to a grant or revoke, wait until you know the batch has ended. A sync can succeed between two writes. When two Macs change the same entry at once, the later write can replace the earlier change.
 
-`mk store remove <name>` asks before disconnecting the project from this Mac. Without terminal stdin, pass `--yes` or `-y`. Removal deletes the token, local grants, and saved copy. Entries stay in Bitwarden. Removing the default makes `icloud` the default. If removal stops after deleting the token, the store stays listed so you can run the removal again.
+After resolving a conflict or before retrying a change, run `mk store sync <name>`. Once it succeeds, use `mk list --store <name> --json` to check that every affected entry is free of conflicts and verify both settings.
+
+Reads can reuse a snapshot less than five minutes old or fall back to [the saved copy during an outage](security.md#bitwarden-stores). Choose Sync Now in Settings or run `mk store sync <name>` for a fresh copy on this Mac. After an upgrade that changes the snapshot format, each Mac needs one successful refresh per store before it can read offline. Creating, editing, renaming, and deleting Bitwarden entries, and changing their Program access or Ask before use, require a live connection. These writes are never queued.
+
+To rotate a token, choose Replace Access Token… in the store's Settings menu or run `mk store token <name>`. The new token must reach the same project. The store keeps its name. Both `mk store add` and `mk store token` check local settings before reading a token. They prompt with input hidden when stdin is a terminal. From a pipe or file, pass `--stdin`.
+
+`mk store remove <name>` asks before disconnecting the project from this Mac. Without terminal stdin, pass `--yes` or `-y`. Removal deletes the token, saved copy and any grants saved by older versions on this Mac. Entries and their settings stay in Bitwarden. Removing the default makes `icloud` the default. If removal stops after deleting the token, the store stays listed so you can run the removal again.
 
 The token prompt and removal confirmation apply to the connection selected before they opened. If the name now points to another project, the command reports `conflict`. Settings binds Replace Access Token… and Remove… to the displayed connection too. `mk store token --stdin` and `mk store remove --yes` act on the current connection under the given name.
 

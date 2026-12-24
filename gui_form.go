@@ -126,6 +126,9 @@ func (g *gui) terminalTarget() (store.Ref, string) {
 // editor would change. For an SSH Key entry mk set can remove a passphrase,
 // so it promises the line endings, not every byte.
 func (g *gui) linesHint() string {
+	if g.attributes(g.form.from).Conflict != nil {
+		return "Resolve the duplicate names in Bitwarden before replacing this value."
+	}
 	ref, then := g.terminalTarget()
 	return "In Terminal, " + g.form.setCommand(ref) + " < <file> keeps the line endings of a value of several lines." + then
 }

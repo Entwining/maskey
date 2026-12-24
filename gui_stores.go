@@ -258,7 +258,8 @@ func (g *gui) applyListing(id string, found listing, err error) {
 	chosen := g.entry.ref
 	// A value shown before another writer replaced it is no longer the
 	// entry's; a read still running for the entry reads again.
-	if g.entry.store == id && g.revealed != "" && !found.attributes[chosen].Modified.Equal(s.attributes[chosen].Modified) {
+	current := found.attributes[chosen]
+	if g.entry.store == id && g.revealed != "" && (current.Conflict != nil || !current.Modified.Equal(s.attributes[chosen].Modified)) {
 		g.revealed = ""
 	}
 	s.listing = found

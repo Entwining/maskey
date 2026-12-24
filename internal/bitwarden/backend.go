@@ -21,40 +21,20 @@ const (
 	refreshPause = 30 * time.Second
 )
 
-// Grants are the secrets this Mac's owner granted program access, by ID. A
-// grant belongs to this Mac and to one secret: another secret given the same
-// name later has another ID, so it starts without one.
-type Grants interface {
-	Granted(ctx context.Context) ([]string, error)
-	Set(ctx context.Context, id string, granted bool) error
-}
-
-// Backend stores entries as the secrets of one Bitwarden project. A secret's
-// key is "<namespace>/<NAME>#<kind>", followed by "+ask" when the entry asks
-// before use, its value the entry's value, and its note the entry's notes;
-// secrets with any other key are not Maskey's.
+// Backend maps entries to secrets in one Bitwarden project. Only a known
+// kind and flags identify a Maskey key. Guessing an unknown kind could give
+// a command an SSH private key as an environment variable.
 //
-// Bitwarden holds the entries. Reads come from a snapshot of those entries
-// that the backend refreshes when it is older than snapshotFresh, and that
-// stays in use while Bitwarden cannot be reached. Writes go to Bitwarden
-// first and fail without it.
+// Ordinary reads may use an offline snapshot. Writes and the listings used
+// to decide them (store.WithCurrent) require the project.
 //
-// Two locks keep a slow exchange with Bitwarden from holding back what needs
-// none. The turn lets one request at a time refresh or write, so that each
-// starts from the outcome of the one before. mu guards the state below and
-// the grants, and is never held across a request to Bitwarden or while
-// waiting for the turn: a read the snapshot answers, and Close, need only mu,
-// so neither waits for Bitwarden. A request that needs Bitwarden takes the
-// turn, then mu to read the state, which the request before it may have
-// changed; it exchanges without mu and takes mu again to install the result.
-// A read waiting for the turn also ends its wait when a refresh installs its
-// outcome, which may answer it while the turn's holder goes on to write, and
-// when Close ends the backend's use.
+// Take the turn before mu to serialize exchanges. Release mu during I/O so
+// snapshot reads and Close can proceed. A read waiting for the turn can
+// use the result of a refresh even while its writer still holds the turn.
 type Backend struct {
 	client  *Client
 	project string
 	path    string
-	grants  Grants
 	now     func() time.Time
 	turn    *Turn
 
@@ -74,43 +54,51 @@ type Backend struct {
 // path. turn is the connection's: every backend made for it shares the turn,
 // so that one made after another closed waits for the exchange that one is
 // still in, instead of reading the project before that write lands.
-func NewBackend(client *Client, project, path string, grants Grants, turn *Turn) *Backend {
-	return &Backend{client: client, project: project, path: path, grants: grants, now: time.Now, turn: turn, refreshedSignal: make(chan struct{})}
+func NewBackend(client *Client, project, path string, turn *Turn) *Backend {
+	return &Backend{client: client, project: project, path: path, now: time.Now, turn: turn, refreshedSignal: make(chan struct{})}
 }
 
 type entry struct {
 	Secret
-	kind   store.ValueKind
-	ask    bool
-	others []string // IDs of other secrets with the same account
+	kind store.ValueKind
+	flags
+	ambiguous bool
 }
 
-// askSuffix ends the key of an entry that asks before use. It travels with
-// the secret, so every Mac that reads the project asks; a Maskey from before
-// the suffix knows no such kind and does not take the secret for an entry.
-const askSuffix = "+ask"
+// Older versions ignore a key with a flag they don't recognize.
+type flags struct{ access, ask bool }
 
-// decodeKey splits a secret's key into an entry's account and kind, and
-// whether it asks before use. The kind is always written out, so a key
-// without a known one is not an entry: guessing it could hand an SSH key to
-// a command as an environment variable.
-func decodeKey(key string) (account string, kind store.ValueKind, ask, ok bool) {
+// Accept either flag order for keys edited in Bitwarden.
+func decodeKey(key string) (account string, kind store.ValueKind, set flags, ok bool) {
 	i := strings.LastIndexByte(key, '#')
 	if i < 0 {
-		return "", "", false, false
+		return "", "", flags{}, false
 	}
-	suffix, ask := strings.CutSuffix(key[i+1:], askSuffix)
-	account, kind = key[:i], store.ValueKind(suffix)
+	suffix := strings.Split(key[i+1:], "+")
+	account, kind = key[:i], store.ValueKind(suffix[0])
 	if _, err := store.ParseAccount(account); err != nil || !slices.Contains(store.ValueKinds, kind) {
-		return "", "", false, false
+		return "", "", flags{}, false
 	}
-	return account, kind, ask, true
+	for _, flag := range suffix[1:] {
+		switch {
+		case flag == "access" && !set.access:
+			set.access = true
+		case flag == "ask" && !set.ask:
+			set.ask = true
+		default:
+			return "", "", flags{}, false
+		}
+	}
+	return account, kind, set, true
 }
 
-func encodeKey(account string, kind store.ValueKind, ask bool) string {
+func encodeKey(account string, kind store.ValueKind, set flags) string {
 	key := account + "#" + string(kind)
-	if ask {
-		key += askSuffix
+	if set.access {
+		key += "+access"
+	}
+	if set.ask {
+		key += "+ask"
 	}
 	return key
 }
@@ -123,8 +111,8 @@ func (b *Backend) unlocked(exchange func()) {
 }
 
 // Close ends the backend's use: an operation that took it before, as one
-// that waited for the owner's approval, fails instead of reading the
-// project or changing its grants, which may be another connection's by then.
+// that waited for the owner's approval, fails instead of reading or changing
+// a project this Mac may no longer be connected to.
 // Close does not wait for an exchange with Bitwarden, since the owner removes
 // a store or replaces its token when Bitwarden is slow or refuses it; an
 // exchange that ends later installs nothing, and a write still reports its
@@ -146,26 +134,25 @@ func (b *Backend) entries(ctx context.Context, current bool) (map[string]entry, 
 	}
 	entries := make(map[string]entry, len(view.Secrets))
 	for _, secret := range view.Secrets {
-		account, kind, ask, ok := decodeKey(secret.Key)
+		account, kind, set, ok := decodeKey(secret.Key)
 		if !ok {
 			continue
 		}
 		if first, twice := entries[account]; twice {
-			first.others = append(first.others, secret.ID)
-			// The name asks only if each of its secrets does, so that the
-			// listing shows no protection that one of them lacks.
-			first.ask = first.ask && ask
+			// A listing must not overstate protection for a conflicted name.
+			first.ambiguous = true
+			first.access, first.ask = first.access || set.access, first.ask && set.ask
 			entries[account] = first
 			continue
 		}
-		entries[account] = entry{Secret: secret, kind: kind, ask: ask}
+		entries[account] = entry{Secret: secret, kind: kind, flags: set}
 	}
 	return entries, nil
 }
 
 func ambiguous(account string) *store.Error {
 	ref, _ := store.ParseAccount(account)
-	return &store.Error{Kind: store.KindConflict, Ref: &ref, Message: "two Bitwarden secrets have this name; rename or delete one in Bitwarden"}
+	return &store.Error{Kind: store.KindConflict, Ref: &ref, Message: "multiple Bitwarden secrets share this Maskey reference"}
 }
 
 func (b *Backend) entry(ctx context.Context, account string, current bool) (entry, error) {
@@ -177,27 +164,23 @@ func (b *Backend) entry(ctx context.Context, account string, current bool) (entr
 	if !ok {
 		return entry{}, &store.Error{Kind: store.KindNotFound, Message: "the entry does not exist"}
 	}
-	if len(found.others) != 0 {
+	if found.ambiguous {
 		return entry{}, ambiguous(account)
 	}
 	return found, nil
 }
 
 func (b *Backend) Items(ctx context.Context) ([]store.Item, error) {
+	current := store.Current(ctx)
+	if current {
+		if err := b.turn.Take(ctx); err != nil {
+			return nil, err
+		}
+		defer b.turn.Release()
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// The grants are loaded while the request has time, since a read that
-	// waited for the turn until its deadline still answers, and read again
-	// once the entries are in hand: a change of program access may have
-	// completed while this read waited.
-	if _, err := b.grants.Granted(ctx); err != nil {
-		return nil, err
-	}
-	entries, err := b.entries(ctx, false)
-	if err != nil {
-		return nil, err
-	}
-	granted, err := b.grants.Granted(ctx)
+	entries, err := b.entries(ctx, current)
 	if err != nil {
 		return nil, err
 	}
@@ -206,13 +189,13 @@ func (b *Backend) Items(ctx context.Context) ([]store.Item, error) {
 		// A revision Bitwarden writes otherwise leaves the time unknown.
 		modified, _ := time.Parse(time.RFC3339Nano, e.Revision)
 		var conflict *store.Error
-		if len(e.others) != 0 {
+		if e.ambiguous {
 			conflict = ambiguous(account)
 		}
 		items = append(items, store.Item{Account: account, Attributes: store.Attributes{
 			Modified:      modified,
 			Conflict:      conflict,
-			ProgramAccess: slices.ContainsFunc(append([]string{e.ID}, e.others...), func(id string) bool { return slices.Contains(granted, id) }),
+			ProgramAccess: e.access,
 			AskBeforeUse:  e.ask,
 			ID:            e.ID,
 			Details:       store.Details{Kind: e.kind, Notes: e.Note},
@@ -232,7 +215,7 @@ func (b *Backend) Read(ctx context.Context, accounts []string) (values map[strin
 	var asking store.Unconfirmed
 	for _, account := range accounts {
 		if e, ok := entries[account]; ok {
-			if len(e.others) != 0 {
+			if e.ambiguous {
 				return nil, ambiguous(account)
 			}
 			if e.ask && !store.Confirmed(ctx, account, e.ID) {
@@ -251,19 +234,11 @@ func (b *Backend) Read(ctx context.Context, accounts []string) (values map[strin
 func (b *Backend) Get(ctx context.Context, account string) (value []byte, err error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	// As in Items.
-	if _, err := b.grants.Granted(ctx); err != nil {
-		return nil, err
-	}
 	e, err := b.entry(ctx, account, false)
 	if err != nil {
 		return nil, err
 	}
-	granted, err := b.grants.Granted(ctx)
-	if err != nil {
-		return nil, err
-	}
-	if !slices.Contains(granted, e.ID) {
+	if !e.access {
 		return nil, &store.Error{Kind: store.KindNotGranted, Message: "program access is not granted"}
 	}
 	if e.ask && !store.Confirmed(ctx, account, e.ID) {
@@ -292,12 +267,12 @@ func (b *Backend) Add(ctx context.Context, account string, value []byte, details
 	}
 	var header Header
 	b.unlocked(func() {
-		header, err = b.client.Create(ctx, b.project, encodeKey(account, store.ValueKindOf(ref.Name, details.Kind), false), value, details.Notes)
+		header, err = b.client.Create(ctx, b.project, encodeKey(account, store.ValueKindOf(ref.Name, details.Kind), flags{}), value, details.Notes)
 	})
 	return b.written(header, value, details.Notes, err)
 }
 
-func (b *Backend) Update(ctx context.Context, account string, value []byte) (err error) {
+func (b *Backend) Update(ctx context.Context, account string, value []byte) error {
 	if err := b.turn.Take(ctx); err != nil {
 		return err
 	}
@@ -308,14 +283,10 @@ func (b *Backend) Update(ctx context.Context, account string, value []byte) (err
 	if err != nil {
 		return err
 	}
-	var header Header
-	b.unlocked(func() {
-		header, err = b.client.Update(ctx, e.ID, b.project, e.Key, value, e.Note, !bytes.Equal(value, e.Value))
-	})
-	return b.written(header, value, e.Note, err)
+	return b.update(ctx, account, e, value)
 }
 
-func (b *Backend) Edit(ctx context.Context, account, to string, value []byte, details *store.Details) (err error) {
+func (b *Backend) Edit(ctx context.Context, account, to string, value []byte, details *store.Details) error {
 	ref, err := store.ParseAccount(to)
 	if err != nil {
 		return err
@@ -334,44 +305,31 @@ func (b *Backend) Edit(ctx context.Context, account, to string, value []byte, de
 	if !ok {
 		return &store.Error{Kind: store.KindNotFound, Message: "the entry does not exist"}
 	}
-	if len(e.others) != 0 {
+	if e.ambiguous {
 		return ambiguous(account)
 	}
 	if _, taken := entries[to]; taken && to != account {
 		return &store.Error{Kind: store.KindExists, Message: "the entry already exists"}
 	}
-	kind, note := e.kind, e.Note
 	if details != nil {
-		kind, note = store.ValueKindOf(ref.Name, details.Kind), details.Notes
+		e.kind, e.Note = store.ValueKindOf(ref.Name, details.Kind), details.Notes
 	}
-	changed := value != nil && !bytes.Equal(value, e.Value)
 	if value == nil {
 		value = e.Value
 	}
-	var header Header
-	b.unlocked(func() {
-		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(to, kind, e.ask), value, note, changed)
-	})
-	return b.written(header, value, note, err)
+	return b.update(ctx, to, e, value)
 }
 
-// SetProgramAccess binds this Mac's grant to the listed UUID so a replacement cannot inherit it.
-func (b *Backend) SetProgramAccess(ctx context.Context, account, id string, granted bool) (err error) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	e, err := b.entry(ctx, account, false)
-	if err != nil {
-		return err
-	}
-	if e.ID != id {
-		return &store.Error{Kind: store.KindConflict, Message: "another Bitwarden secret took this name since the entry was listed; its program access was not changed"}
-	}
-	return b.grants.Set(ctx, e.ID, granted)
+func (b *Backend) SetProgramAccess(ctx context.Context, account, id string, granted bool) error {
+	return b.setFlags(ctx, account, id, func(set *flags) { set.access = granted })
 }
 
-// SetAskBeforeUse writes the entry's key, and so needs Bitwarden as every
-// write does.
-func (b *Backend) SetAskBeforeUse(ctx context.Context, account, id string, on bool) (err error) {
+func (b *Backend) SetAskBeforeUse(ctx context.Context, account, id string, on bool) error {
+	return b.setFlags(ctx, account, id, func(set *flags) { set.ask = on })
+}
+
+// A replacement can take the same name while the owner is deciding.
+func (b *Backend) setFlags(ctx context.Context, account, id string, change func(*flags)) error {
 	if err := b.turn.Take(ctx); err != nil {
 		return err
 	}
@@ -385,11 +343,16 @@ func (b *Backend) SetAskBeforeUse(ctx context.Context, account, id string, on bo
 	if e.ID != id {
 		return &store.Error{Kind: store.KindConflict, Message: "another Bitwarden secret took this name since the entry was listed; it was not changed"}
 	}
+	change(&e.flags)
+	return b.update(ctx, account, e, e.Value)
+}
+
+func (b *Backend) update(ctx context.Context, account string, e entry, value []byte) (err error) {
 	var header Header
 	b.unlocked(func() {
-		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(account, e.kind, on), e.Value, e.Note, false)
+		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(account, e.kind, e.flags), value, e.Note, !bytes.Equal(value, e.Value))
 	})
-	return b.written(header, e.Value, e.Note, err)
+	return b.written(header, value, e.Note, err)
 }
 
 func (b *Backend) Delete(ctx context.Context, account string) (err error) {
@@ -412,9 +375,6 @@ func (b *Backend) Delete(ctx context.Context, account string) (err error) {
 	}
 	b.snapshot.Secrets = slices.DeleteFunc(b.snapshot.Secrets, func(secret Secret) bool { return secret.ID == e.ID })
 	b.persist()
-	// The ID never names another secret, so a grant left behind permits
-	// nothing; removing it only keeps the list from growing.
-	_ = b.grants.Set(ctx, e.ID, false)
 	return nil
 }
 
