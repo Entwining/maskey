@@ -6,7 +6,10 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -230,5 +233,41 @@ func TestRunRejectsUnusableSSHKeys(t *testing.T) {
 	}
 	if _, err := os.Stat(marker); err == nil {
 		t.Error("a command started with an unusable SSH key")
+	}
+}
+
+func TestRunSuppliesNpmrcToken(t *testing.T) {
+	npm, err := exec.LookPath("npm")
+	if err != nil {
+		t.Skip("npm is not in PATH")
+	}
+	const token = "synthetic-npm-token-93af"
+	h := newHarness(t)
+	h.run(t, token, "set", "--stdin", "npm/NPM_TOKEN")
+
+	registry := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"username":"synthetic-user"}`))
+	}))
+	defer registry.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("NO_PROXY", "127.0.0.1")
+	t.Chdir(t.TempDir())
+	user := filepath.Join(home, ".npmrc")
+	auth := strings.TrimPrefix(registry.URL, "http:") + "/:_authToken=${NPM_TOKEN}\n"
+	if err := os.WriteFile(user, []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outcome, stdout, _ := h.run(t, "", "run", "npm/NPM_TOKEN", "--", npm, "whoami",
+		"--registry", registry.URL, "--userconfig", user, "--globalconfig", filepath.Join(home, "global"),
+		"--cache", filepath.Join(home, "cache"), "--fetch-retries=0", "--fetch-timeout=15000")
+	if outcome.Code != 0 || stdout != "synthetic-user\n" {
+		t.Fatalf("npm whoami did not authenticate with the selected entry (exit %d)", outcome.Code)
 	}
 }
