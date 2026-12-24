@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 
 	"github.com/Entwining/maskey/internal/activity"
 )
@@ -22,6 +23,8 @@ const (
 	fallbackKey contextKey = iota
 	replacingKey
 	savedKey
+	confirmedKey
+	selectionKey
 )
 
 // WithFallback marks the operations made with ctx as tried here first: one
@@ -72,8 +75,13 @@ func record(ctx context.Context, recorder activity.Recorder, op Operation, found
 		outcome = string(KindOf(err))
 	}
 	fallback, _ := ctx.Value(fallbackKey).(bool)
+	// How the owner allowed the read of each entry they were asked about.
+	allowed, _ := ctx.Value(confirmedKey).(confirmed)
 	switch {
 	case fallback && IsKind(err, KindUnavailable):
+		return
+	// The service records how the read ends once it has asked the owner.
+	case errors.As(err, new(*Unconfirmed)):
 		return
 	case op.Op == "add" && IsKind(err, KindExists) && Replacing(ctx):
 		return
@@ -84,12 +92,12 @@ func record(ctx context.Context, recorder activity.Recorder, op Operation, found
 			if err == nil && !found(account) {
 				outcome = string(KindNotFound)
 			}
-			records[i] = activity.Record{Op: op.Op, Entry: account, Result: outcome}
+			records[i] = activity.Record{Op: op.Op, Entry: account, Result: outcome, Auth: allowed.accounts[account].How}
 		}
 		recorder.Record(ctx, records...)
 		return
 	}
-	r := activity.Record{Op: op.Op, Entry: op.Account, Result: outcome}
+	r := activity.Record{Op: op.Op, Entry: op.Account, Result: outcome, Auth: allowed.accounts[op.Account].How}
 	if op.Op == "edit" && op.To != op.Account {
 		r.To = op.To
 	}
@@ -153,6 +161,16 @@ func (b *recorded) SetProgramAccess(ctx context.Context, account, id string, gra
 	op := "revoke"
 	if granted {
 		op = "grant"
+	}
+	record(ctx, b.recorder, Operation{Op: op, Account: account}, nil, err)
+	return err
+}
+
+func (b *recorded) SetAskBeforeUse(ctx context.Context, account, id string, on bool) error {
+	err := b.backend.SetAskBeforeUse(ctx, account, id, on)
+	op := "ask_off"
+	if on {
+		op = "ask_on"
 	}
 	record(ctx, b.recorder, Operation{Op: op, Account: account}, nil, err)
 	return err

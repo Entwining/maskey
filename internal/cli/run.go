@@ -43,6 +43,13 @@ SSH_AUTH_SOCK, for ssh, git, and ssh-keygen -Y sign, until the command
 ends. An IdentityAgent in ssh_config takes precedence over SSH_AUTH_SOCK,
 and ssh -A lends the agent to the remote host too.
 
+An entry that asks before use (ask_before_use in mk list --json) makes mk
+wait, before the command starts, until the owner allows this command in a
+Maskey window that shows mk's arguments and working directory. The owner
+can allow the same use again for 10 minutes. A change to the programs,
+arguments, folder or entries asks again. A use the owner denies, or
+does not answer within two minutes, fails with cancelled.
+
 mk runs the command directly. For shell syntax, use sh -c '...' so the
 child shell interprets the script. Keep credentials out of child arguments.
 
@@ -91,10 +98,6 @@ use 125, 126, or 127. See mk help exit-codes.`,
 			if len(selectors) == 0 && cmd.Flags().Changed(storeFlag) {
 				return withHint(usageError("--store applies only to selectors"), "add the selectors whose entries the command needs, or leave out --store")
 			}
-			masked, err := envMasks(cmd, env, maskFiles)
-			if err != nil {
-				return err
-			}
 			var entries []store.Entry
 			if len(selectors) > 0 {
 				if err := useStore(cmd, env); err != nil {
@@ -118,6 +121,11 @@ use 125, 126, or 127. See mk help exit-codes.`,
 				defer sshAgent.Close()
 				exited = func() { sshAgent.Close() }
 				variables = append(variables, "SSH_AUTH_SOCK="+sshAgent.Socket())
+			}
+			// The files may have changed while the owner confirmed an entry.
+			masked, err := envMasks(cmd, env, maskFiles)
+			if err != nil {
+				return err
 			}
 			exit, err := runner.Run(cmd.Context(), runner.Command{
 				Path:      command[0],

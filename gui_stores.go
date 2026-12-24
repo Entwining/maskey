@@ -12,9 +12,9 @@ import (
 // storeAccess is one store as the window uses it.
 type storeAccess struct {
 	store *store.Store
-	// setAccess grants or revokes an entry's program access once the owner
-	// approves.
-	setAccess func(ctx context.Context, ref store.Ref, granted bool) error
+	// setAccess grants or revokes an entry's program access, and setAsk
+	// makes it ask before use or stop asking, once the owner approves.
+	setAccess, setAsk func(ctx context.Context, ref store.Ref, on bool) error
 }
 
 // storeService changes this Mac's stores, which only the Maskey service

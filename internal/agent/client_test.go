@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -268,5 +269,87 @@ func TestClientKeepsServiceAnswer(t *testing.T) {
 	}
 	if performed != 0 || served.Load() != 2 {
 		t.Fatalf("performed directly %d times and by the service %d times", performed, served.Load())
+	}
+}
+
+// A client that reaches a service of another build waits for its restart
+// instead of failing at once, and so does a client that arrives while launchd
+// holds the restart back for its throttle, also while the new build replaces
+// the socket; both give up if no matching service appears.
+func TestClientWaitsForRestartedService(t *testing.T) {
+	// The stand-in for the old build rejects one connection and exits, leaving
+	// its socket as a retiring service does, keeps rejecting, or exits at once
+	// and no service follows it.
+	for _, mode := range []string{"once", "always", "never"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			path := filepath.Join(serviceTempDir(t), "service.sock")
+			script := "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.bind(sys.argv[1])\ns.listen(4)\nprint(flush=True)\nwhile sys.argv[2]!='never':\n c,_=s.accept()\n c.close()\n if sys.argv[2]=='once':\n  break\n"
+			old := exec.Command("/usr/bin/python3", "-I", "-S", "-c", script, path, mode)
+			old.Env = []string{"PATH=" + servicePATH}
+			ready, err := old.StdoutPipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := old.Start(); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				old.Process.Kill()
+				old.Wait()
+			})
+			if _, err := ready.Read(make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			check := func() <-chan error {
+				result := make(chan error, 1)
+				go func() {
+					ctx, cancel := context.WithTimeout(context.Background(), 2*restartWait)
+					defer cancel()
+					_, err := (&Client{path: path}).remote(ctx, request{Op: "check"})
+					result <- err
+				}()
+				return result
+			}
+			switch mode {
+			case "never":
+				if err := old.Wait(); err != nil {
+					t.Fatal(err)
+				}
+				fallthrough
+			case "always":
+				started := time.Now()
+				if err := <-check(); !store.IsKind(err, store.KindUnavailable) || time.Since(started) < restartWait {
+					t.Fatalf("no matching service after %v: %v", time.Since(started), err)
+				}
+				return
+			}
+			rejected := check()
+			if err := old.Wait(); err != nil {
+				t.Fatal(err)
+			}
+			refused := check()
+			// The new build removes the stale socket before it listens.
+			time.Sleep(launchdThrottle)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(300 * time.Millisecond)
+			ctx, cancel := context.WithCancel(context.Background())
+			finished := make(chan error, 1)
+			go func() {
+				finished <- serve(ctx, path, only{storetest.New()}, nil, func(context.Context) error { return nil }, nil, nil, notReplaced)
+			}()
+			defer func() {
+				cancel()
+				<-finished
+			}()
+			if err := <-rejected; err != nil {
+				t.Fatalf("rejected client after the restart: %v", err)
+			}
+			if err := <-refused; err != nil {
+				t.Fatalf("client refused during the restart: %v", err)
+			}
+		})
 	}
 }

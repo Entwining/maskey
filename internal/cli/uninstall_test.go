@@ -269,6 +269,7 @@ func TestUninstallWithoutHome(t *testing.T) {
 // with the path it derives. A file that starts writing there belongs here
 // only once uninstall removes what it writes and TestUninstall shows it.
 var homePathFiles = map[string]string{
+	"confirm.go":                         "no write: the Claude Code link that identifies its versioned executable",
 	"main.go":                            "Env.Home",
 	"gui.go":                             "the window's layout, in MyGo's directory for the window",
 	"gui_actions.go":                     "the home InstallCLI links mk in",

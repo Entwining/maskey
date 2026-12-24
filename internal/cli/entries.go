@@ -28,8 +28,10 @@ no entries is not found. An empty unfiltered text list succeeds with empty
 stdout and mk: no entries on stderr.
 Values and notes are never printed.
 
-JSON adds kind, modified when known, and program_access. program_access
-means any program can get the raw value; only the owner can change it.
+JSON adds kind, modified when known, program_access, and ask_before_use.
+program_access means any program can get the raw value. ask_before_use
+means a program's use waits until the owner allows it in a Maskey window.
+Only the owner can change either.
 The result is {"entries":[...]}; an empty result is {"entries":[]} with
 no stderr message.`,
 		Example: `  mk list
@@ -76,11 +78,12 @@ no stderr message.`,
 					Kind          store.ValueKind `json:"kind"`
 					Modified      time.Time       `json:"modified,omitzero"`
 					ProgramAccess bool            `json:"program_access"`
+					AskBeforeUse  bool            `json:"ask_before_use"`
 				}
 				entries := make([]entry, len(refs))
 				for i, ref := range refs {
 					a := attributes[ref]
-					entries[i] = entry{ref, store.ValueKindOf(ref.Name, a.Kind), a.Modified.UTC(), a.ProgramAccess}
+					entries[i] = entry{ref, store.ValueKindOf(ref.Name, a.Kind), a.Modified.UTC(), a.ProgramAccess, a.AskBeforeUse}
 				}
 				return writeJSON(env.Stdout, map[string]any{"entries": entries})
 			}
@@ -134,7 +137,8 @@ With --from, mk stores the value an env file, or a Git revision of one,
 assigns to NAME, or to --key for one entry. It compares an existing
 entry's value: an equal one is unchanged, and another one is replaced
 only with --yes or after the question on a terminal, else mk fails with
-exists. An existing entry of kind ssh counts as another value.
+exists. An existing entry of kind ssh counts as another value, and one
+that asks before use is compared once the owner allows the command.
 
 Names are case-sensitive: github/github_token is a different entry
 from github/GITHUB_TOKEN, and mk run sets both. mk warns before creating an
@@ -148,8 +152,9 @@ once.
 
 mk checks all references and reads and validates all values before
 writing. It writes in order and stops at the first failure. Earlier
-writes remain. Replacing a value preserves its kind, notes, and program
-access. New entries start without program access.`,
+writes remain. Replacing a value preserves its kind, notes, program
+access, and whether the entry asks before use. New entries start without
+program access and do not ask.`,
 		Example: `  mk set aws/AWS_ACCESS_KEY_ID aws/AWS_SECRET_ACCESS_KEY
   gh auth token | mk set --stdin github/GITHUB_TOKEN
   mk set --from .env.local stripe/STRIPE_KEY`,
@@ -326,7 +331,10 @@ value. The grant applies to the entry, across consumers.
 
 get refuses terminal stdout and entries without program access. On
 success it writes the unmasked bytes exactly as stored, with no added
-newline, label, or JSON wrapper.`,
+newline, label, or JSON wrapper.
+
+For an entry that asks before use, get waits as mk run does until the
+owner allows it.`,
 		Annotations:           map[string]string{examplesHeadingAnnotation: "Helper command to configure:"},
 		Example:               "  mk get anthropic/ANTHROPIC_API_KEY",
 		DisableFlagsInUseLine: true,
@@ -363,8 +371,9 @@ func renameCommand(env *Env) *cobra.Command {
 		Short:      "Rename an entry or move it to another namespace",
 		Long: `Rename an entry or move it to another namespace.
 
-Change the reference in one write. The value, kind, notes, and program
-access stay. The destination must differ and must not already exist.
+Change the reference in one write. The value, kind, notes, program
+access, and whether the entry asks before use stay. The destination
+must differ and must not already exist.
 
 A namespace starts with an ASCII letter or digit, followed by ASCII
 letters, digits, '.', '_' or '-'. NAME starts with an ASCII letter or

@@ -14,6 +14,7 @@ import (
 	"github.com/Entwining/maskey/internal/envfile"
 	"github.com/Entwining/maskey/internal/envwrite"
 	"github.com/Entwining/maskey/internal/store"
+	"github.com/Entwining/maskey/internal/stores"
 )
 
 type envResult struct {
@@ -67,7 +68,8 @@ repository holds; otherwise mk fails with not_ignored or invalid.
 --stdin reads one value, dropping the final line ending of a one-line
 value. --generate writes the hex of 16 to 512 random bytes, and leaves a
 key that is already set alone; to rotate it, unset it first. --entry
-writes an entry's value; an entry of kind ssh goes into no file. --from
+writes an entry's value; an entry of kind ssh goes into no file, and one
+that asks before use waits until the owner allows the command. --from
 copies the value of KEY, or of --key, from another source.
 
 mk writes values that loaders read differently, such as one with $ or
@@ -228,8 +230,14 @@ func entryValue(cmd *cobra.Command, env *Env) ([]byte, error) {
 		// Its position is that of --entry, not of an operand.
 		return nil, withHint(atArgument(err, 0), "mk list shows the entries")
 	}
+	if store.IsKind(err, store.KindCancelled) {
+		return nil, withHint(err, "leave the file unchanged unless the owner asks to try again")
+	}
 	var e *store.Error
 	if errors.As(err, &e) && !errors.As(err, new(*hinted)) {
+		if e.Kind == store.KindConflict && env.connection.Type == stores.Bitwarden {
+			return nil, withHint(err, bitwardenConflict(env, e))
+		}
 		// The default recoveries send the agent to mk doctor, which reads
 		// every store.
 		if hint, ok := doctorRecoveries[e.Kind]; ok {

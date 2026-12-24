@@ -155,7 +155,7 @@ func (b *Backend) refresh(ctx context.Context, have *snapshot) (*snapshot, error
 		}
 	}
 	headers = slices.DeleteFunc(headers, func(h Header) bool {
-		_, _, ok := decodeKey(h.Key)
+		_, _, _, ok := decodeKey(h.Key)
 		return !ok
 	})
 	known := map[string]Secret{}
@@ -191,7 +191,7 @@ func (b *Backend) refresh(ctx context.Context, have *snapshot) (*snapshot, error
 	for _, header := range headers {
 		secret := known[header.ID]
 		// The secret may have been renamed between the index and get-by-ids.
-		if _, _, ok := decodeKey(secret.Key); ok {
+		if _, _, _, ok := decodeKey(secret.Key); ok {
 			fresh.Secrets = append(fresh.Secrets, secret)
 		}
 	}

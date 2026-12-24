@@ -45,11 +45,16 @@ func manifest() (m struct{ Name, Version string }) {
 
 func main() {
 	// Command lines are handled before any GUI work, so commands run
-	// without a window, and only a bare launch, as from Finder, opens one;
-	// a bare mk prints its help.
+	// without a window. Only a bare launch, as from Finder, opens Maskey's
+	// window, and the service's start with owner.ConfirmArg the one that
+	// asks the owner; a bare mk prints its help.
 	args := os.Args[1:]
 	if len(args) == 0 && filepath.Base(os.Args[0]) != "mk" {
 		runGUI()
+		return
+	}
+	if len(args) == 1 && args[0] == owner.ConfirmArg {
+		confirmUse()
 		return
 	}
 	if len(args) > 0 && args[0] == runner.MonitorArg {
@@ -69,13 +74,13 @@ func main() {
 			// An approval the owner gave in the window does not let mk
 			// change program access, nor the other way around.
 			fromMk := owner.NewApproval(owner.NativeAuthenticate, owner.Clock, "program access changes from mk")
-			fromWindow := owner.NewApproval(owner.NativeAuthenticate, owner.Clock, "program access changes in the Maskey window to entries outside iCloud Keychain")
+			fromWindow := owner.NewApproval(owner.NativeAuthenticate, owner.Clock, "changes in the Maskey window to what programs may do with entries outside iCloud Keychain")
 			err = agent.Serve(ctx, registry, record, k.Check, func(ctx context.Context, reason string) (string, error) {
 				if agent.FromWindow(ctx) {
 					return fromWindow.Approve(ctx, reason)
 				}
 				return fromMk.Approve(ctx, reason)
-			})
+			}, owner.InWindow(executable(), owner.Clock))
 		}
 		stop()
 		if err != nil {

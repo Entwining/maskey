@@ -26,7 +26,7 @@ For an [SSH Key entry](docs/usage.md#ssh-keys), the command gets a public key an
 
 ### Manage entries in a window
 
-[Create, search, and edit entries](docs/usage.md#manage-entries) in the macOS window. Reveal or copy a value when you need it. [Program access](docs/usage.md#program-access) lets a credential helper obtain a raw value after you grant the entry access.
+[Create, search, and edit entries](docs/usage.md#manage-entries) in the macOS window. Reveal or copy a value when you need it. [Program access](docs/usage.md#program-access) lets a credential helper obtain a raw value after you grant the entry access. [Ask before use](docs/usage.md#ask-before-use) makes a program's use of an entry wait until you allow it with Touch ID or your password.
 
 ### Know which programs used them
 

@@ -22,6 +22,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/Entwining/maskey/internal/activity"
+	"github.com/Entwining/maskey/internal/owner"
 	"github.com/Entwining/maskey/internal/store"
 )
 
@@ -58,7 +59,7 @@ var (
 
 // Serve runs the Maskey service. recorder receives the record of every
 // operation on an entry that the service performs or refuses.
-func Serve(ctx context.Context, registry Stores, recorder activity.Recorder, check func(context.Context) error, approve store.Approve) error {
+func Serve(ctx context.Context, registry Stores, recorder activity.Recorder, check func(context.Context) error, approve store.Approve, confirm owner.Confirm) error {
 	path, err := socketPath()
 	if err != nil {
 		return errServiceFiles
@@ -74,7 +75,7 @@ func Serve(ctx context.Context, registry Stores, recorder activity.Recorder, che
 	// launchd's EnvironmentVariables adds to its environment rather than replacing it.
 	os.Clearenv()
 	os.Setenv("PATH", servicePATH)
-	return serve(ctx, path, registry, recorder, check, approve, func() bool {
+	return serve(ctx, path, registry, recorder, check, approve, confirm, func() bool {
 		installed, err := fileIdentity(executable)
 		return err == nil && !bytes.Equal(installed, self)
 	})
@@ -87,7 +88,7 @@ func Serve(ctx context.Context, registry Stores, recorder activity.Recorder, che
 // file, not a client, can end the service this way. A retiring service leaves
 // its socket so that clients wait for the new build instead of concluding that
 // no service is installed.
-func serve(ctx context.Context, path string, registry Stores, recorder activity.Recorder, check func(context.Context) error, approve store.Approve, replaced func() bool) error {
+func serve(ctx context.Context, path string, registry Stores, recorder activity.Recorder, check func(context.Context) error, approve store.Approve, confirm owner.Confirm, replaced func() bool) error {
 	dir := filepath.Dir(path)
 	if err := privateDir(dir); err != nil {
 		return err
@@ -147,7 +148,7 @@ accept:
 			if pid, err := authenticate(conn); err == nil {
 				// The client waits for the hello, so it and almost always
 				// the program that started it still run.
-				serveRequest(activity.WithCaller(ctx, activity.Invoker(pid)), conn, func() activity.Caller { return activity.Process(pid) }, registry, recorder, check, approve)
+				serveRequest(activity.WithCaller(ctx, activity.Invoker(pid)), conn, func() activity.Caller { return activity.Process(pid) }, registry, recorder, check, approve, confirm)
 			} else if replaced() {
 				retiring.Store(true)
 				retire()

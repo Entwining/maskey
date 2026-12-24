@@ -54,6 +54,9 @@ type Error struct {
 	Ref      *Ref   `json:"entry,omitempty"`
 	Argument int    `json:"argument,omitempty"`
 	OSStatus int32  `json:"os_status,omitempty"`
+	// SelectorConflict is local to mk run. Choosing a single entry
+	// resolves it, but cannot resolve a conflict in the store.
+	SelectorConflict bool `json:"-"`
 }
 
 func (e *Error) Error() string {

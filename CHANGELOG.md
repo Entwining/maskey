@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.17
+
+- An entry can ask before use. Turn on the Ask before use switch in an entry's details, and each time a program uses the entry through `mk run`, `mk get`, `mk env set --entry`, or `mk set --from`, a Maskey window shows which program asks, the `mk` command it ran, and the folder it ran in. The command goes ahead only after you authenticate in that window with Touch ID or Apple Watch, or with your login password in macOS's dialog, and the answer covers that one command. Tick "Allow this again for the next 10 minutes" there to let the same programs run the same command from the same folder for 10 minutes without another window. A use you deny, or do not answer within two minutes, fails with `cancelled`. Showing, copying, or editing the value in the window asks nothing.
+- Only the window changes the switch, after the owner authentication that Program access requires; `mk` has no command for it. `mk list --json` adds `ask_before_use`. `mk activity` shows the changes as `ask_on` and `ask_off`, and `mk activity --full` how you allowed each use: `window`, or `reused` for an answer you kept.
+- The setting syncs with the entry: through iCloud Keychain, or as part of a Bitwarden secret's key, `<namespace>/<NAME>#<kind>+ask`. Update Maskey on every Mac before turning it on. An earlier version does not ask for an iCloud entry and clears the setting when it changes that entry's Program access. It does not list a Bitwarden entry that asks, and creating that name again from it leaves two secrets for one entry, which fail with `conflict` until you give the secrets distinct names in Bitwarden.
+- Using an entry that asks requires the Maskey service, which shows the window; without the service the command fails with `unavailable`.
+
 ## 0.0.16
 
 - When Apple's `/usr/bin/python3` does not start, iCloud Keychain commands, `mk doctor`, and the window quote the reason it gives, such as an Xcode license not yet accepted after an Xcode update, instead of always advising `xcode-select --install`. A helper that ended early while the interpreter itself starts now fails with `keychain` (exit status 8), which says to retry, instead of `prerequisite`.

@@ -26,9 +26,9 @@ func TestActivity(t *testing.T) {
 	window := activity.Caller{Exe: "/Applications/Maskey.app/Contents/MacOS/Maskey", Chain: []string{}}
 	records := []activity.Record{
 		{Op: "edit", Entry: "app/A", To: "other/B", Result: "ok", Caller: agent},
-		{Op: "read", Entry: "app/A", Result: "ok", Via: "run", Caller: agent},
+		{Op: "read", Entry: "app/A", Result: "ok", Via: "run", Auth: "window", Caller: agent},
 		{Op: "get", Entry: "github/TOKEN", Result: "ok", Caller: person},
-		{Op: "get", Entry: "github/TOKEN", Result: "ok", Caller: agent},
+		{Op: "get", Entry: "github/TOKEN", Result: "ok", Auth: "reused", Caller: agent},
 		{Op: "get", Entry: "github/TOKEN", Result: "ok", Caller: agent},
 		{Op: "grant", Entry: "github/TOKEN", Result: "ok", Auth: "dialog", Caller: person},
 		{Op: "read", Entry: "app/A", Result: "ok", Via: "reveal", Caller: window},
@@ -93,12 +93,15 @@ func TestActivity(t *testing.T) {
 	want = [][]string{
 		{"TIME", "OP", "ENTRY", "RESULT", "CALLER"},
 		{times[2].Local().Format(time.DateTime), "get", "icloud:github/TOKEN", "ok", "/bin/zsh < /usr/bin/login < /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal on ttys003"},
-		{times[3].Local().Format(time.DateTime), "get", "icloud:github/TOKEN", "ok", "/bin/zsh < /usr/local/bin/claude < /Applications/Rex.app/Contents/MacOS/Rex"},
+		{times[3].Local().Format(time.DateTime), "get (reused)", "icloud:github/TOKEN", "ok", "/bin/zsh < /usr/local/bin/claude < /Applications/Rex.app/Contents/MacOS/Rex"},
 		{times[4].Local().Format(time.DateTime), "get", "icloud:github/TOKEN", "ok", "/bin/zsh < /usr/local/bin/claude < /Applications/Rex.app/Contents/MacOS/Rex"},
 		{times[5].Local().Format(time.DateTime), "grant (dialog)", "icloud:github/TOKEN", "ok", "/bin/zsh < /usr/bin/login < /System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal on ttys003"},
 	}
 	if got := cells(stdout); !slices.EqualFunc(got, want, slices.Equal) {
 		t.Errorf("activity --full github:\n%s", stdout)
+	}
+	if _, stdout, _ = h.run(t, "", "activity", "--full", "app"); !strings.Contains(stdout, "  read (run, window)  ") {
+		t.Errorf("activity --full app:\n%s", stdout)
 	}
 
 	if _, _, stderr := h.run(t, "", "activity", "--since", "120d"); stderr != "mk: warning: skipped 2 unreadable lines and 1 record of a later Maskey\n" {

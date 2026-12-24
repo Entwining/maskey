@@ -11,7 +11,9 @@
 
 import base64
 import ctypes
+import fcntl
 import json
+import os
 import sys
 
 SECURITY = "/System/Library/Frameworks/Security.framework/Security"
@@ -25,10 +27,20 @@ CF_ABSOLUTE_TIME_EPOCH = 978307200
 # What a person sets on an entry besides its value, by request field and
 # Keychain attribute. kSecAttrDescription is the item's kind.
 DETAILS = (("kind", "kSecAttrDescription"), ("notes", "kSecAttrComment"))
-# kSecAttrGeneric grants program access only when it holds a JSON object
-# whose program_access member is true. Other members are ignored; missing
-# or malformed data does not grant access.
+CREATED = "kSecAttrCreationDate"
+MODIFIED = "kSecAttrModificationDate"
+# kSecAttrGeneric holds what the owner decided about programs' use of the
+# item, as a JSON object: program_access lets mk get return its value, and
+# ask_before_use makes every read for a program wait for the owner. Only a
+# member that is true counts. Other members are kept; missing or malformed
+# data sets neither.
 MARKS = "kSecAttrGeneric"
+MARK_OPERATIONS = {
+    "grant": ("program_access", True),
+    "revoke": ("program_access", False),
+    "ask_on": ("ask_before_use", True),
+    "ask_off": ("ask_before_use", False),
+}
 
 
 class HostError(Exception):
@@ -37,6 +49,19 @@ class HostError(Exception):
 
 class NotGranted(Exception):
     pass
+
+
+class Changed(Exception):
+    pass
+
+
+def unconfirmed(account, item, confirmed):
+    if not item["ask_before_use"] or (account in confirmed and confirmed[account] is None):
+        return None
+    if not item.get("id") or "modified" not in item:
+        raise Changed()
+    revision = item["id"] + ":" + str(item["modified"])
+    return revision if confirmed.get(account) != revision else None
 
 
 class Keychain:
@@ -160,20 +185,34 @@ class Keychain:
         name = self.text(account) if account else None
         if name is None:
             return None
-        item = {"account": name, "program_access": False}
-        modified = get(attributes, self.constant("kSecAttrModificationDate"))
+        item = {"account": name}
+        created = get(attributes, self.constant(CREATED))
+        if created:
+            item["id"] = self.cf.CFDateGetAbsoluteTime(created).hex()
+        modified = get(attributes, self.constant(MODIFIED))
         if modified:
             item["modified"] = self.cf.CFDateGetAbsoluteTime(modified) + CF_ABSOLUTE_TIME_EPOCH
         for field, attribute in DETAILS:
             text = get(attributes, self.constant(attribute))
             if text:
                 item[field] = self.text(text) or ""
-        marks = get(attributes, self.constant(MARKS))
-        if marks and self.cf.CFGetTypeID(marks) == self.cf.CFDataGetTypeID():
-            item["program_access"] = granted(self.data(marks))
+        marks = self.marks(attributes)
+        for mark in ("program_access", "ask_before_use"):
+            item[mark] = marks.get(mark) is True
         return item
 
-    def get(self, service, account):
+    def marks(self, attributes):
+        data = self.cf.CFDictionaryGetValue(attributes, self.constant(MARKS))
+        if data and self.cf.CFGetTypeID(data) == self.cf.CFDataGetTypeID():
+            try:
+                marks = json.loads(self.data(data))
+                if isinstance(marks, dict):
+                    return marks
+            except ValueError:
+                pass
+        return {}
+
+    def get(self, service, account, confirmed):
         true = self.constant("kCFBooleanTrue", self.cf)
         # The grant and the value come from one lookup, so they belong to
         # the same item, and the value never leaves without the grant.
@@ -187,14 +226,21 @@ class Keychain:
         if status != 0:
             return status, None
         self.own(result.value)
-        if not self.item(result)["program_access"]:
+        item = self.item(result)
+        if not item["program_access"]:
             raise NotGranted()
+        revision = unconfirmed(account, item, confirmed)
+        if revision:
+            return 0, {"unconfirmed": {account: revision}}
         value = self.cf.CFDictionaryGetValue(result, self.constant("kSecValueData"))
         return 0, {"value": base64.b64encode(self.data(value)).decode("ascii")}
 
-    def read(self, service, accounts):
+    def read(self, service, accounts, confirmed):
         true = self.constant("kCFBooleanTrue", self.cf)
         values = {}
+        # An item that asks before use comes from the same lookup as its
+        # value, which stays here until the owner confirmed the read.
+        asking = {}
         for account in accounts:
             # The kind comes from the lookup that returns the value, so a
             # value saved with another kind since the listing is never
@@ -211,13 +257,19 @@ class Keychain:
             if status != 0:
                 return status, None
             self.own(result.value)
+            item = self.item(result)
+            revision = unconfirmed(account, item, confirmed)
+            if revision:
+                asking[account] = revision
+                continue
             value = self.cf.CFDictionaryGetValue(result, self.constant("kSecValueData"))
             stored = {"value": base64.b64encode(self.data(value)).decode("ascii")}
-            kind = self.item(result).get("kind")
-            if kind:
-                stored["kind"] = kind
+            if item.get("kind"):
+                stored["kind"] = item["kind"]
             values[account] = stored
-        return 0, values
+        if asking:
+            return 0, {"unconfirmed": asking}
+        return 0, {"values": values}
 
     def value_data(self, value):
         return self.own(self.cf.CFDataCreate(None, value, len(value)))
@@ -253,10 +305,30 @@ class Keychain:
             changes += [(attribute, self.string(details.get(field, ""))) for field, attribute in DETAILS]
         return self.sec.SecItemUpdate(self.query(service, account), self.dictionary(changes))
 
-    def set_program_access(self, service, account, granted):
-        marks = json.dumps({"program_access": granted}).encode("ascii")
+    def set_mark(self, service, account, identity, mark, on):
+        # The item's other marks are read first, since the attribute is
+        # written whole.
+        query = self.query(service, account, [
+            ("kSecReturnAttributes", self.constant("kCFBooleanTrue", self.cf)),
+            ("kSecMatchLimit", self.constant("kSecMatchLimitOne")),
+        ])
+        result = ctypes.c_void_p()
+        status = self.sec.SecItemCopyMatching(query, ctypes.byref(result))
+        if status != 0:
+            return status
+        self.own(result.value)
+        created = self.cf.CFDictionaryGetValue(result, self.constant(CREATED))
+        modified = self.cf.CFDictionaryGetValue(result, self.constant(MODIFIED))
+        if not created or not modified or self.cf.CFDateGetAbsoluteTime(created).hex() != identity:
+            raise Changed()
+        marks = json.dumps(dict(self.marks(result), **{mark: on})).encode("ascii")
         changes = self.dictionary([(MARKS, self.value_data(marks))])
-        return self.sec.SecItemUpdate(self.query(service, account), changes)
+        # A rename or sync can replace the item or its marks even under the local lock.
+        query = self.query(service, account, [(CREATED, created), (MODIFIED, modified)])
+        status = self.sec.SecItemUpdate(query, changes)
+        if status == ERR_SEC_ITEM_NOT_FOUND:
+            raise Changed()
+        return status
 
     def delete(self, service, account):
         return self.sec.SecItemDelete(self.query(service, account))
@@ -300,13 +372,6 @@ class Keychain:
         return self.sec.SecItemDelete(self.local_query(service, account))
 
 
-def granted(marks):
-    try:
-        return json.loads(marks).get("program_access") is True
-    except (ValueError, AttributeError):
-        return False
-
-
 def handle(keychain, request):
     operation = request["op"]
     service = request["service"]
@@ -315,12 +380,15 @@ def handle(keychain, request):
     if operation == "items":
         status, items = keychain.items(service)
         return status, {"items": items}
+    # Only the window's own reads send null for a requested account.
+    confirmed = request.get("confirmed")
+    if not isinstance(confirmed, dict):
+        confirmed = {}
     if operation == "read":
-        status, values = keychain.read(service, request["accounts"])
-        return status, {"values": values}
+        return keychain.read(service, request["accounts"], confirmed)
     account = request["account"]
     if operation == "get":
-        return keychain.get(service, account)
+        return keychain.get(service, account, confirmed)
     if operation == "add":
         value = base64.b64decode(request["value"], validate=True)
         return keychain.add(service, account, value, request.get("details", {})), {}
@@ -331,8 +399,17 @@ def handle(keychain, request):
         if value is not None:
             value = base64.b64decode(value, validate=True)
         return keychain.edit(service, account, request["to"], value, request.get("details")), {}
-    if operation == "grant" or operation == "revoke":
-        return keychain.set_program_access(service, account, operation == "grant"), {}
+    if operation in MARK_OPERATIONS:
+        # The window and service write different members of one attribute.
+        # Lock the service directory across the read and write on this Mac.
+        directory = os.path.join(os.path.expanduser("~/Library/Application Support"), service)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            return keychain.set_mark(service, account, request.get("id"), *MARK_OPERATIONS[operation]), {}
+        finally:
+            os.close(fd)
     if operation == "delete":
         return keychain.delete(service, account), {}
     if operation == "local_get":
@@ -362,6 +439,9 @@ def main():
     respond({"ready": True})
     try:
         status, result = handle(keychain, json.loads(sys.stdin.buffer.read()))
+    except Changed:
+        respond({"error": {"stage": "conflict"}})
+        return 1
     except NotGranted:
         respond({"error": {"stage": "not_granted"}})
         return 1

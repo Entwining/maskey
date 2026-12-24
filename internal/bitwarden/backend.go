@@ -30,8 +30,9 @@ type Grants interface {
 }
 
 // Backend stores entries as the secrets of one Bitwarden project. A secret's
-// key is "<namespace>/<NAME>#<kind>", its value the entry's value, and its
-// note the entry's notes; secrets with any other key are not Maskey's.
+// key is "<namespace>/<NAME>#<kind>", followed by "+ask" when the entry asks
+// before use, its value the entry's value, and its note the entry's notes;
+// secrets with any other key are not Maskey's.
 //
 // Bitwarden holds the entries. Reads come from a snapshot of those entries
 // that the backend refreshes when it is older than snapshotFresh, and that
@@ -80,25 +81,39 @@ func NewBackend(client *Client, project, path string, grants Grants, turn *Turn)
 type entry struct {
 	Secret
 	kind   store.ValueKind
+	ask    bool
 	others []string // IDs of other secrets with the same account
 }
 
-// decodeKey splits a secret's key into an entry's account and kind. The
-// kind is always written out, so a key without a known one is not an entry:
-// guessing it could hand an SSH key to a command as an environment variable.
-func decodeKey(key string) (account string, kind store.ValueKind, ok bool) {
+// askSuffix ends the key of an entry that asks before use. It travels with
+// the secret, so every Mac that reads the project asks; a Maskey from before
+// the suffix knows no such kind and does not take the secret for an entry.
+const askSuffix = "+ask"
+
+// decodeKey splits a secret's key into an entry's account and kind, and
+// whether it asks before use. The kind is always written out, so a key
+// without a known one is not an entry: guessing it could hand an SSH key to
+// a command as an environment variable.
+func decodeKey(key string) (account string, kind store.ValueKind, ask, ok bool) {
 	i := strings.LastIndexByte(key, '#')
 	if i < 0 {
-		return "", "", false
+		return "", "", false, false
 	}
-	account, kind = key[:i], store.ValueKind(key[i+1:])
+	suffix, ask := strings.CutSuffix(key[i+1:], askSuffix)
+	account, kind = key[:i], store.ValueKind(suffix)
 	if _, err := store.ParseAccount(account); err != nil || !slices.Contains(store.ValueKinds, kind) {
-		return "", "", false
+		return "", "", false, false
 	}
-	return account, kind, true
+	return account, kind, ask, true
 }
 
-func encodeKey(account string, kind store.ValueKind) string { return account + "#" + string(kind) }
+func encodeKey(account string, kind store.ValueKind, ask bool) string {
+	key := account + "#" + string(kind)
+	if ask {
+		key += askSuffix
+	}
+	return key
+}
 
 // unlocked runs exchange without mu, which its caller holds.
 func (b *Backend) unlocked(exchange func()) {
@@ -131,21 +146,24 @@ func (b *Backend) entries(ctx context.Context, current bool) (map[string]entry, 
 	}
 	entries := make(map[string]entry, len(view.Secrets))
 	for _, secret := range view.Secrets {
-		account, kind, ok := decodeKey(secret.Key)
+		account, kind, ask, ok := decodeKey(secret.Key)
 		if !ok {
 			continue
 		}
 		if first, twice := entries[account]; twice {
 			first.others = append(first.others, secret.ID)
+			// The name asks only if each of its secrets does, so that the
+			// listing shows no protection that one of them lacks.
+			first.ask = first.ask && ask
 			entries[account] = first
 			continue
 		}
-		entries[account] = entry{Secret: secret, kind: kind}
+		entries[account] = entry{Secret: secret, kind: kind, ask: ask}
 	}
 	return entries, nil
 }
 
-func ambiguous(account string) error {
+func ambiguous(account string) *store.Error {
 	ref, _ := store.ParseAccount(account)
 	return &store.Error{Kind: store.KindConflict, Ref: &ref, Message: "two Bitwarden secrets have this name; rename or delete one in Bitwarden"}
 }
@@ -187,12 +205,15 @@ func (b *Backend) Items(ctx context.Context) ([]store.Item, error) {
 	for account, e := range entries {
 		// A revision Bitwarden writes otherwise leaves the time unknown.
 		modified, _ := time.Parse(time.RFC3339Nano, e.Revision)
+		var conflict *store.Error
+		if len(e.others) != 0 {
+			conflict = ambiguous(account)
+		}
 		items = append(items, store.Item{Account: account, Attributes: store.Attributes{
-			Modified: modified,
-			// A grant to any secret of the name shows, so that a revoke
-			// reaches the entry and fails there instead of finding
-			// nothing to change.
+			Modified:      modified,
+			Conflict:      conflict,
 			ProgramAccess: slices.ContainsFunc(append([]string{e.ID}, e.others...), func(id string) bool { return slices.Contains(granted, id) }),
+			AskBeforeUse:  e.ask,
 			ID:            e.ID,
 			Details:       store.Details{Kind: e.kind, Notes: e.Note},
 		}})
@@ -208,13 +229,21 @@ func (b *Backend) Read(ctx context.Context, accounts []string) (values map[strin
 		return nil, err
 	}
 	values = map[string]store.Stored{}
+	var asking store.Unconfirmed
 	for _, account := range accounts {
 		if e, ok := entries[account]; ok {
 			if len(e.others) != 0 {
 				return nil, ambiguous(account)
 			}
+			if e.ask && !store.Confirmed(ctx, account, e.ID) {
+				asking.Add(account, e.ID)
+				continue
+			}
 			values[account] = store.Stored{Value: slices.Clone(e.Value), Kind: e.kind}
 		}
+	}
+	if len(asking.IDs) > 0 {
+		return nil, &asking
 	}
 	return values, nil
 }
@@ -236,6 +265,9 @@ func (b *Backend) Get(ctx context.Context, account string) (value []byte, err er
 	}
 	if !slices.Contains(granted, e.ID) {
 		return nil, &store.Error{Kind: store.KindNotGranted, Message: "program access is not granted"}
+	}
+	if e.ask && !store.Confirmed(ctx, account, e.ID) {
+		return nil, &store.Unconfirmed{IDs: map[string]string{account: e.ID}}
 	}
 	return slices.Clone(e.Value), nil
 }
@@ -260,7 +292,7 @@ func (b *Backend) Add(ctx context.Context, account string, value []byte, details
 	}
 	var header Header
 	b.unlocked(func() {
-		header, err = b.client.Create(ctx, b.project, encodeKey(account, store.ValueKindOf(ref.Name, details.Kind)), value, details.Notes)
+		header, err = b.client.Create(ctx, b.project, encodeKey(account, store.ValueKindOf(ref.Name, details.Kind), false), value, details.Notes)
 	})
 	return b.written(header, value, details.Notes, err)
 }
@@ -318,7 +350,7 @@ func (b *Backend) Edit(ctx context.Context, account, to string, value []byte, de
 	}
 	var header Header
 	b.unlocked(func() {
-		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(to, kind), value, note, changed)
+		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(to, kind, e.ask), value, note, changed)
 	})
 	return b.written(header, value, note, err)
 }
@@ -335,6 +367,29 @@ func (b *Backend) SetProgramAccess(ctx context.Context, account, id string, gran
 		return &store.Error{Kind: store.KindConflict, Message: "another Bitwarden secret took this name since the entry was listed; its program access was not changed"}
 	}
 	return b.grants.Set(ctx, e.ID, granted)
+}
+
+// SetAskBeforeUse writes the entry's key, and so needs Bitwarden as every
+// write does.
+func (b *Backend) SetAskBeforeUse(ctx context.Context, account, id string, on bool) (err error) {
+	if err := b.turn.Take(ctx); err != nil {
+		return err
+	}
+	defer b.turn.Release()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	e, err := b.entry(ctx, account, true)
+	if err != nil {
+		return err
+	}
+	if e.ID != id {
+		return &store.Error{Kind: store.KindConflict, Message: "another Bitwarden secret took this name since the entry was listed; it was not changed"}
+	}
+	var header Header
+	b.unlocked(func() {
+		header, err = b.client.Update(ctx, e.ID, b.project, encodeKey(account, e.kind, on), e.Value, e.Note, false)
+	})
+	return b.written(header, e.Value, e.Note, err)
 }
 
 func (b *Backend) Delete(ctx context.Context, account string) (err error) {

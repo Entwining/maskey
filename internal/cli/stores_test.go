@@ -51,6 +51,40 @@ func TestCommandsUseOneStore(t *testing.T) {
 	}
 }
 
+func TestBitwardenEntryConflict(t *testing.T) {
+	h := newHarness(t)
+	h.connect()
+	h.work.Put("app/TOKEN", []byte("first"))
+	h.work.Put("other/TOKEN", []byte("second"))
+	h.work.Before = func(op, _ string) error {
+		if op == "read" {
+			return &store.Error{Kind: store.KindConflict, Ref: &store.Ref{Namespace: "app", Name: "TOKEN"}, Message: "two Bitwarden secrets have this name"}
+		}
+		return nil
+	}
+	outcome, _, stderr := h.run(t, "", "run", "--store", "work", "--json", "app/TOKEN", "--", "/usr/bin/true")
+	if outcome.Code != 125 || !strings.Contains(stderr, "in Bitwarden, then run mk store sync work") {
+		t.Fatalf("conflicting entry: %+v %s", outcome, stderr)
+	}
+	file := filepath.Join(repo(t), ".env.local")
+	writeEnv(t, file, "TOKEN=old\n")
+	outcome, _, stderr = h.run(t, "", "env", "set", "--store", "work", file, "TOKEN", "--entry", "app/TOKEN")
+	if outcome.Code != 5 || !strings.Contains(stderr, "mk store sync work") || readEnv(t, file) != "TOKEN=old\n" {
+		t.Fatalf("conflicting entry in env set: %+v %s", outcome, stderr)
+	}
+	outcome, _, stderr = h.run(t, "", "run", "--store", "work", "app", "other", "--", "/usr/bin/true")
+	if outcome.Code != 125 || !strings.Contains(stderr, "select only the entry") {
+		t.Fatalf("conflicting selectors: %+v %s", outcome, stderr)
+	}
+	h.work.Before = func(string, string) error {
+		return &store.Error{Kind: store.KindConflict, Message: "the connection changed"}
+	}
+	outcome, _, stderr = h.run(t, "", "run", "--store", "work", "app", "--", "/usr/bin/true")
+	if outcome.Code != 125 || !strings.Contains(stderr, "mk store list") {
+		t.Fatalf("changed connection: %+v %s", outcome, stderr)
+	}
+}
+
 func TestUnknownStore(t *testing.T) {
 	h := newHarness(t)
 	outcome, stdout, stderr := h.run(t, "", "list", "--store", "work")

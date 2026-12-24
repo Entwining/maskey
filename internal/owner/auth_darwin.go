@@ -30,6 +30,8 @@ func Clock() (time.Duration, bool) {
 
 const (
 	policyDeviceOwnerAuthentication = 2
+	policyBiometricsOrCompanion     = 4 // Touch ID or an Apple Watch, without the password
+	controlSizeLarge                = 3
 	laErrorDomain                   = "com.apple.LocalAuthentication"
 	laErrorAuthenticationFailed     = -1
 	laErrorUserCancel               = -2
@@ -37,10 +39,12 @@ const (
 	laErrorAppCancel                = -9
 )
 
-var loadFramework = sync.OnceValue(func() error {
-	_, err := purego.Dlopen("/System/Library/Frameworks/LocalAuthentication.framework/LocalAuthentication", purego.RTLD_NOW|purego.RTLD_GLOBAL)
+func framework(name string) error {
+	_, err := purego.Dlopen("/System/Library/Frameworks/"+name+".framework/"+name, purego.RTLD_NOW|purego.RTLD_GLOBAL)
 	return err
-})
+}
+
+var loadFramework = sync.OnceValue(func() error { return framework("LocalAuthentication") })
 
 func sel(name string) objc.SEL { return objc.RegisterName(name) }
 
@@ -65,17 +69,59 @@ func NativeAuthenticate(ctx context.Context, reason string) error {
 	if loadFramework() != nil {
 		return unavailable()
 	}
-	// An autorelease pool must be drained on the thread that created it.
-	runtime.LockOSThread()
-	defer runtime.UnlockOSThread()
-	pool := class("NSAutoreleasePool").Send(sel("new"))
-	defer pool.Send(sel("drain"))
 	la := class("LAContext").Send(sel("alloc")).Send(sel("init"))
 	if la == 0 {
 		return unavailable()
 	}
 	defer la.Send(sel("release"))
-	if !objc.Send[bool](la, sel("canEvaluatePolicy:error:"), int64(policyDeviceOwnerAuthentication), unsafe.Pointer(nil)) {
+	return evaluate(ctx, la, policyDeviceOwnerAuthentication, reason)
+}
+
+// Touch is an authentication with Touch ID or an Apple Watch alone. It
+// shows as an icon in a window of the caller's, which says what it is for,
+// in place of macOS's dialog.
+type Touch struct{ la, view objc.ID }
+
+// NewTouch returns a Touch, or nil while this Mac offers neither: without
+// a sensor, or with its lid closed, and no watch that unlocks it. It makes a
+// view, so it runs on the main thread, and lasts as long as its window.
+func NewTouch() *Touch {
+	// The view's framework comes with AppKit, so only a Touch loads it, not
+	// the service that authenticates the owner.
+	if loadFramework() != nil || framework("LocalAuthenticationEmbeddedUI") != nil {
+		return nil
+	}
+	la := class("LAContext").Send(sel("alloc")).Send(sel("init"))
+	if !objc.Send[bool](la, sel("canEvaluatePolicy:error:"), int64(policyBiometricsOrCompanion), unsafe.Pointer(nil)) {
+		la.Send(sel("release"))
+		return nil
+	}
+	// An evaluation of the view's context shows in the view.
+	view := class("LAAuthenticationView").Send(sel("alloc")).Send(sel("initWithContext:controlSize:"), la, uint64(controlSizeLarge))
+	if view == 0 {
+		return nil
+	}
+	return &Touch{la, view}
+}
+
+// NativeView is the icon, an NSView.
+func (t *Touch) NativeView() uintptr { return uintptr(t.view) }
+
+// Authenticate waits for the owner's finger or watch, and fails as
+// Authenticate does.
+func (t *Touch) Authenticate(ctx context.Context, reason string) error {
+	return evaluate(ctx, t.la, policyBiometricsOrCompanion, reason)
+}
+
+// evaluate has la ask the owner to authenticate as policy says, and waits
+// for the outcome or for ctx to end, which ends the asking.
+func evaluate(ctx context.Context, la objc.ID, policy int64, reason string) error {
+	// An autorelease pool must be drained on the thread that created it.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	pool := class("NSAutoreleasePool").Send(sel("new"))
+	defer pool.Send(sel("drain"))
+	if !objc.Send[bool](la, sel("canEvaluatePolicy:error:"), policy, unsafe.Pointer(nil)) {
 		return unavailable()
 	}
 	// The reply runs on LocalAuthentication's own queue.
@@ -90,7 +136,7 @@ func NativeAuthenticate(ctx context.Context, reason string) error {
 		done <- f
 	})
 	text := class("NSString").Send(sel("stringWithUTF8String:"), reason)
-	la.Send(sel("evaluatePolicy:localizedReason:reply:"), int64(policyDeviceOwnerAuthentication), text, reply)
+	la.Send(sel("evaluatePolicy:localizedReason:reply:"), policy, text, reply)
 	select {
 	case f := <-done:
 		reply.Release()
@@ -101,8 +147,13 @@ func NativeAuthenticate(ctx context.Context, reason string) error {
 	// LAErrorAppCancel. A reply that never comes keeps its block alive.
 	la.Send(sel("invalidate"))
 	select {
-	case <-done:
+	case f := <-done:
 		reply.Release()
+		// Switching to the password dialog stops only the embedded
+		// sensor. A match it already made still answers this window.
+		if policy == policyBiometricsOrCompanion && f == nil && errors.Is(ctx.Err(), context.Canceled) {
+			return nil
+		}
 	case <-time.After(5 * time.Second):
 	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {

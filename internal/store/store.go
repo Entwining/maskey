@@ -111,14 +111,20 @@ type Details struct {
 }
 
 // Attributes are what a listing returns about an item besides its value.
-// ProgramAccess permits programmatic retrieval. ID is what the backend knows
+// ProgramAccess permits programmatic retrieval, and AskBeforeUse makes every
+// read for a program wait for the owner. ID is what the backend knows
 // the item by where an account can come to name another item, as a Bitwarden
 // secret's ID does, and "" where the account is the item's identity. It stays
 // in the process that listed the item, so that no client can supply one.
 type Attributes struct {
 	Modified      time.Time `json:"modified"`
 	ProgramAccess bool      `json:"program_access"`
+	AskBeforeUse  bool      `json:"ask_before_use"`
 	ID            string    `json:"-"`
+	Tag           string    `json:"tag,omitempty"`
+	// Conflict prevents changes even when the listing of several entries
+	// under one name already appears to show the requested setting.
+	Conflict *Error `json:"-"`
 	Details
 }
 
@@ -147,6 +153,9 @@ type Stored struct {
 // account. No write but SetProgramAccess changes program access, and only of
 // the item a listing gave the ID id: it fails with KindConflict once account
 // names another item, which the owner did not approve the change to.
+// SetAskBeforeUse changes, under the same rule, whether the item asks before
+// use. Read and Get fail with *Unconfirmed, before any value leaves the
+// store, for items that ask and that the context does not hold Confirmed.
 type Backend interface {
 	Items(ctx context.Context) ([]Item, error)
 	Read(ctx context.Context, accounts []string) (map[string]Stored, error)
@@ -155,6 +164,7 @@ type Backend interface {
 	Update(ctx context.Context, account string, value []byte) error
 	Edit(ctx context.Context, account, to string, value []byte, details *Details) error
 	SetProgramAccess(ctx context.Context, account, id string, granted bool) error
+	SetAskBeforeUse(ctx context.Context, account, id string, on bool) error
 	Delete(ctx context.Context, account string) error
 }
 
@@ -334,9 +344,10 @@ func (s *Store) GrantedValue(ctx context.Context, ref Ref) ([]byte, error) {
 	return value, err
 }
 
-// Approve asks the owner to approve a change to program access, giving
-// reason, a verb phrase such as "grant program access to github/TOKEN". It
-// returns how the owner approved it, which the activity record keeps.
+// Approve asks the owner to approve a change to what programs may do with
+// entries, giving reason, a verb phrase such as "grant program access to
+// github/TOKEN". It returns how the owner approved it, which the activity
+// record keeps.
 type Approve func(ctx context.Context, reason string) (string, error)
 
 // AccessChange is a credential a grant or revoke concerned and whether it
@@ -346,13 +357,42 @@ type AccessChange struct {
 	Changed bool `json:"changed"`
 }
 
-// ChangeAccess validates all refs before requesting one approval for the
-// changes needed. A batch already in the requested state asks nothing.
-// Results follow input order and include unchanged entries. A write failure
-// returns the completed prefix; validation or approval failure returns none.
-// A store that cannot be listed and a refused approval are recorded for
-// each change they concerned.
+// setting is one of the two things the owner decides about what programs
+// may do with an entry.
+type setting struct {
+	// on and off are the two changes as the activity record names them,
+	// and asked what the owner approves, before the entries' names.
+	on, off change
+	value   func(*Attributes) *bool
+	set     func(b Backend, ctx context.Context, account, id string, on bool) error
+}
+
+type change struct{ op, asked string }
+
+var programAccess = setting{
+	on:    change{"grant", "grant program access to"},
+	off:   change{"revoke", "revoke program access to"},
+	value: func(a *Attributes) *bool { return &a.ProgramAccess },
+	set:   Backend.SetProgramAccess,
+}
+
+// ChangeAccess grants or revokes program access to refs, as the method
+// change describes.
 func (s *Store) ChangeAccess(ctx context.Context, refs []Ref, granted bool, approve Approve) ([]AccessChange, string, error) {
+	return s.change(ctx, programAccess, refs, granted, approve)
+}
+
+// change validates all refs before requesting one approval for the changes
+// needed. A batch already in the requested state asks nothing. Results
+// follow input order and include unchanged entries. A write failure returns
+// the completed prefix; validation or approval failure returns none. A
+// store that cannot be listed and a refused approval are recorded for each
+// change they concerned.
+func (s *Store) change(ctx context.Context, what setting, refs []Ref, on bool, approve Approve) ([]AccessChange, string, error) {
+	to := what.off
+	if on {
+		to = what.on
+	}
 	for _, ref := range refs {
 		if err := ValidateRef(ref); err != nil {
 			return nil, "", err
@@ -360,22 +400,30 @@ func (s *Store) ChangeAccess(ctx context.Context, refs []Ref, granted bool, appr
 	}
 	_, attributes, err := s.list(ctx)
 	if err != nil {
-		s.recordUnchanged(ctx, refs, granted, err)
+		s.recordUnchanged(ctx, refs, to.op, err)
 		return nil, "", err
 	}
 	var pending []Ref
 	for i, ref := range refs {
-		if _, ok := attributes[ref]; !ok {
+		a, ok := attributes[ref]
+		if !ok {
 			return nil, "", &Error{Kind: KindNotFound, Argument: i + 1, Message: "the entry does not exist"}
 		}
-		if attributes[ref].ProgramAccess != granted && !slices.Contains(pending, ref) {
+		if tag, selected := Selection(ctx); selected && a.Conflict == nil && tag != a.WindowTag() {
+			a.Conflict = &Error{Kind: KindConflict, Ref: &ref, Message: "the listing is out of date. Check the refreshed entry and try again"}
+		}
+		if a.Conflict != nil {
+			s.recordUnchanged(ctx, []Ref{ref}, to.op, a.Conflict)
+			return nil, "", a.Conflict
+		}
+		if *what.value(&a) != on && !slices.Contains(pending, ref) {
 			pending = append(pending, ref)
 		}
 	}
 	var auth string
 	if len(pending) > 0 {
-		if auth, err = approve(ctx, accessReason(pending, granted)); err != nil {
-			s.recordUnchanged(ctx, pending, granted, err)
+		if auth, err = approve(ctx, to.asked+" "+named(pending)); err != nil {
+			s.recordUnchanged(ctx, pending, to.op, err)
 			return nil, "", err
 		}
 		// Nothing ends the changes the owner approved, since a batch stopped
@@ -385,12 +433,13 @@ func (s *Store) ChangeAccess(ctx context.Context, refs []Ref, granted bool, appr
 	changes := make([]AccessChange, 0, len(refs))
 	for _, ref := range refs {
 		a := attributes[ref]
-		changed := a.ProgramAccess != granted
+		value := what.value(&a)
+		changed := *value != on
 		if changed {
-			if err := s.backend.SetProgramAccess(ctx, ref.account(), a.ID, granted); err != nil {
+			if err := what.set(s.backend, ctx, ref.account(), a.ID, on); err != nil {
 				return changes, auth, existing(err, ref)
 			}
-			a.ProgramAccess = granted
+			*value = on
 			attributes[ref] = a
 		}
 		changes = append(changes, AccessChange{Ref: ref, Changed: changed})
@@ -400,11 +449,7 @@ func (s *Store) ChangeAccess(ctx context.Context, refs []Ref, granted bool, appr
 
 // recordUnchanged records each change that ended with err before any was
 // made: the entries could not be listed, or the owner did not approve.
-func (s *Store) recordUnchanged(ctx context.Context, refs []Ref, granted bool, err error) {
-	op := "revoke"
-	if granted {
-		op = "grant"
-	}
+func (s *Store) recordUnchanged(ctx context.Context, refs []Ref, op string, err error) {
 	records := make([]activity.Record, len(refs))
 	for i, ref := range refs {
 		records[i] = activity.Record{Op: op, Entry: ref.String(), Result: string(KindOf(err))}
@@ -412,23 +457,19 @@ func (s *Store) recordUnchanged(ctx context.Context, refs []Ref, granted bool, e
 	s.recorder.Record(ctx, records...)
 }
 
-// Limit the entry list so approval prompts stay readable.
-func accessReason(refs []Ref, granted bool) string {
-	verb := "revoke"
-	if granted {
-		verb = "grant"
-	}
+// named lists at most two of refs, so that approval prompts stay readable.
+func named(refs []Ref) string {
 	names := make([]string, 0, 2)
 	for _, ref := range refs[:min(len(refs), 2)] {
 		names = append(names, ref.String())
 	}
 	switch more := len(refs) - len(names); {
 	case more > 0:
-		return fmt.Sprintf("%s program access to %s and %d more", verb, strings.Join(names, ", "), more)
+		return fmt.Sprintf("%s and %d more", strings.Join(names, ", "), more)
 	case len(names) == 2:
-		return fmt.Sprintf("%s program access to %s and %s", verb, names[0], names[1])
+		return names[0] + " and " + names[1]
 	default:
-		return fmt.Sprintf("%s program access to %s", verb, names[0])
+		return names[0]
 	}
 }
 
@@ -464,7 +505,7 @@ func (s *Store) Values(ctx context.Context, selections []Ref) ([]Entry, error) {
 			explicit[ref.Name] = ref
 			selected = append(selected, ref)
 		case other != ref:
-			return nil, &Error{Kind: KindConflict, Message: fmt.Sprintf("%s and %s both set %s", other, ref, ref.Name)}
+			return nil, &Error{Kind: KindConflict, SelectorConflict: true, Message: fmt.Sprintf("%s and %s both set %s", other, ref, ref.Name)}
 		}
 	}
 	supplier := map[string]string{}
@@ -476,7 +517,7 @@ func (s *Store) Values(ctx context.Context, selections []Ref) ([]Entry, error) {
 			continue
 		}
 		if other, ok := supplier[ref.Name]; ok {
-			return nil, &Error{Kind: KindConflict, Message: fmt.Sprintf("%s and %s both supply %s", other, ref.Namespace, ref.Name)}
+			return nil, &Error{Kind: KindConflict, SelectorConflict: true, Message: fmt.Sprintf("%s and %s both supply %s", other, ref.Namespace, ref.Name)}
 		}
 		supplier[ref.Name] = ref.Namespace
 		selected = append(selected, ref)

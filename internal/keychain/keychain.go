@@ -54,25 +54,29 @@ func New(service string) *Keychain {
 }
 
 type request struct {
-	Op       string         `json:"op"`
-	Service  string         `json:"service"`
-	Account  string         `json:"account,omitempty"`
-	To       string         `json:"to,omitempty"`
-	Accounts []string       `json:"accounts,omitempty"`
-	Value    []byte         `json:"value,omitempty"`
-	Details  *store.Details `json:"details,omitempty"`
+	Op        string             `json:"op"`
+	Service   string             `json:"service"`
+	Account   string             `json:"account,omitempty"`
+	ID        string             `json:"id,omitempty"`
+	To        string             `json:"to,omitempty"`
+	Accounts  []string           `json:"accounts,omitempty"`
+	Value     []byte             `json:"value,omitempty"`
+	Details   *store.Details     `json:"details,omitempty"`
+	Confirmed map[string]*string `json:"confirmed,omitempty"`
 }
 
 type item struct {
 	Account string `json:"account"`
+	ID      string `json:"id"`
 	// Modified is in seconds since the Unix epoch.
 	Modified      float64 `json:"modified"`
 	ProgramAccess bool    `json:"program_access"`
+	AskBeforeUse  bool    `json:"ask_before_use"`
 	store.Details
 }
 
 func (i item) attributes() store.Attributes {
-	attributes := store.Attributes{ProgramAccess: i.ProgramAccess, Details: i.Details}
+	attributes := store.Attributes{ID: i.ID, ProgramAccess: i.ProgramAccess, AskBeforeUse: i.AskBeforeUse, Details: i.Details}
 	if i.Modified != 0 {
 		seconds, fraction := math.Modf(i.Modified)
 		attributes.Modified = time.Unix(int64(seconds), int64(fraction*1e9))
@@ -85,7 +89,10 @@ type response struct {
 	Items  []item                  `json:"items"`
 	Value  []byte                  `json:"value"`
 	Values map[string]store.Stored `json:"values"`
-	Error  *struct {
+	// Unconfirmed lists the entries a read left in the Keychain because
+	// they ask before use.
+	Unconfirmed map[string]string `json:"unconfirmed"`
+	Error       *struct {
 		Stage    string `json:"stage"`
 		Message  string `json:"message"`
 		OSStatus int32  `json:"os_status"`
@@ -104,18 +111,30 @@ func (k *Keychain) Items(ctx context.Context) ([]store.Item, error) {
 	return items, nil
 }
 
+// Read leaves to the helper which entries ask before use, so that their
+// values never leave it unconfirmed.
 func (k *Keychain) Read(ctx context.Context, accounts []string) (map[string]store.Stored, error) {
-	result, err := k.exchange(ctx, request{Op: "read", Accounts: accounts})
+	result, err := k.exchange(ctx, request{Op: "read", Accounts: accounts, Confirmed: confirmed(ctx, accounts)})
 	if err != nil {
 		return nil, err
 	}
 	return result.Values, nil
 }
 
+func confirmed(ctx context.Context, accounts []string) map[string]*string {
+	ids := make(map[string]*string)
+	for _, account := range accounts {
+		if id, ok := store.ConfirmedID(ctx, account); ok {
+			ids[account] = id
+		}
+	}
+	return ids
+}
+
 // Get leaves the decision to the helper, so that the value of an entry
 // without program access never leaves it.
 func (k *Keychain) Get(ctx context.Context, account string) ([]byte, error) {
-	result, err := k.exchange(ctx, request{Op: "get", Account: account})
+	result, err := k.exchange(ctx, request{Op: "get", Account: account, Confirmed: confirmed(ctx, []string{account})})
 	if err != nil {
 		return nil, err
 	}
@@ -137,14 +156,21 @@ func (k *Keychain) Edit(ctx context.Context, account, to string, value []byte, d
 	return err
 }
 
-// SetProgramAccess takes no ID: an item's account is its identity, and the
-// grant is an attribute of the item itself.
-func (k *Keychain) SetProgramAccess(ctx context.Context, account, _ string, granted bool) error {
+func (k *Keychain) SetProgramAccess(ctx context.Context, account, id string, granted bool) error {
 	op := "revoke"
 	if granted {
 		op = "grant"
 	}
-	_, err := k.exchange(ctx, request{Op: op, Account: account})
+	_, err := k.exchange(ctx, request{Op: op, Account: account, ID: id})
+	return err
+}
+
+func (k *Keychain) SetAskBeforeUse(ctx context.Context, account, id string, on bool) error {
+	op := "ask_off"
+	if on {
+		op = "ask_on"
+	}
+	_, err := k.exchange(ctx, request{Op: op, Account: account, ID: id})
 	return err
 }
 
@@ -228,8 +254,12 @@ func (k *Keychain) exchange(ctx context.Context, req request) (*response, error)
 		return nil, statusError(result.Error.OSStatus)
 	case result.Error != nil && result.Error.Stage == "not_granted":
 		return nil, &store.Error{Kind: store.KindNotGranted, Message: "program access is not granted"}
+	case result.Error != nil && result.Error.Stage == "conflict":
+		return nil, &store.Error{Kind: store.KindConflict, Message: "the Keychain entry changed or could not be identified"}
 	case result.Error != nil:
 		return nil, &store.Error{Kind: store.KindKeychain, Message: "the Keychain helper rejected the request: " + result.Error.Message}
+	case len(result.Unconfirmed) > 0:
+		return nil, &store.Unconfirmed{IDs: result.Unconfirmed}
 	}
 	return result, nil
 }
@@ -244,7 +274,7 @@ func (k *Keychain) command(ctx context.Context, source string) *exec.Cmd {
 }
 
 // probeSource imports the modules helper.py imports.
-const probeSource = "import base64, ctypes, json, sys"
+const probeSource = "import base64, ctypes, fcntl, json, os, sys"
 
 // diagnose explains a run that printed no ready line, so the helper never
 // read the request. /usr/bin/python3 is Apple's shim for the python3 of the

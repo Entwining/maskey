@@ -212,7 +212,7 @@ func TestDispatchChangesStores(t *testing.T) {
 }
 
 func TestSyncIdentifiesAMissingLocalStore(t *testing.T) {
-	path, _, _ := startTestRegistry(t, &twoStores{}, new(storetest.Recorder), nil, nil, notReplaced)
+	path, _, _ := startTestRegistry(t, &twoStores{}, new(storetest.Recorder), nil, nil, nil, notReplaced)
 	client := &Client{path: path}
 	if err := client.ChangeStore(context.Background(), OpSyncStore, "gone"); !errors.Is(err, stores.ErrNoStore) {
 		t.Fatalf("sync with a missing store: %T %v, want stores.ErrNoStore", err, err)
@@ -221,7 +221,7 @@ func TestSyncIdentifiesAMissingLocalStore(t *testing.T) {
 
 func TestRemoveStoreSendsTheConnectionTarget(t *testing.T) {
 	registry := &twoStores{}
-	path, _, _ := startTestRegistry(t, registry, new(storetest.Recorder), nil, nil, notReplaced)
+	path, _, _ := startTestRegistry(t, registry, new(storetest.Recorder), nil, nil, nil, notReplaced)
 	client := &Client{path: path}
 	other := workStore
 	other.Project = "old-project"
@@ -231,7 +231,7 @@ func TestRemoveStoreSendsTheConnectionTarget(t *testing.T) {
 }
 
 func TestSetStoreTokenSendsTheConnectionTarget(t *testing.T) {
-	path, _, _ := startTestRegistry(t, &twoStores{}, new(storetest.Recorder), nil, nil, notReplaced)
+	path, _, _ := startTestRegistry(t, &twoStores{}, new(storetest.Recorder), nil, nil, nil, notReplaced)
 	client := &Client{path: path}
 	old := workStore
 	old.Project = "old-project"
@@ -243,8 +243,6 @@ func TestSetStoreTokenSendsTheConnectionTarget(t *testing.T) {
 // A request from the window asks for the window's approval and is recorded
 // as the window's, where mk's names the program that started mk.
 func TestWindowRequestsAreTheWindows(t *testing.T) {
-	starter := activity.Caller{Exe: "/bin/starter", Chain: []string{}}
-	window := activity.Caller{Exe: "/Applications/Maskey.app/Contents/MacOS/maskey", Chain: []string{}}
 	for _, fromWindow := range []bool{false, true} {
 		backend := storetest.New()
 		backend.Put("test/NAME", []byte("synthetic-value"))
@@ -266,7 +264,7 @@ func TestWindowRequestsAreTheWindows(t *testing.T) {
 		go func() {
 			defer close(done)
 			defer server.Close()
-			serveRequest(activity.WithCaller(context.Background(), starter), server, func() activity.Caller { return window }, only{backend}, recorder, nil, approve)
+			serveRequest(activity.WithCaller(context.Background(), starter), server, func() activity.Caller { return window }, only{backend}, recorder, nil, approve, nil)
 		}()
 		decoder := json.NewDecoder(client)
 		if err := decoder.Decode(&hello{}); err != nil {

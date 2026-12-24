@@ -400,6 +400,9 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 	if err := storetest.SetAccess(ctx, s.backend, "github/TOKEN", true); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.backend.SetAskBeforeUse(ctx, "github/TOKEN", items[0].ID, true); err != nil {
+		t.Fatal(err)
+	}
 	if values, err := s.backend.Read(ctx, []string{"github/NO_KIND", "github/UNKNOWN"}); err != nil || len(values) != 0 {
 		t.Errorf("read secrets that are not entries: %v, %v", values, err)
 	}
@@ -420,8 +423,9 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 		t.Errorf("rename of an entry two secrets name: %v, keys %v", err, s.keys())
 	}
 	// The grant one of the secrets has still shows, and a revoke fails
-	// rather than leave it for when the name is one secret's again.
-	if items, err := s.backend.Items(ctx); err != nil || len(items) != 1 || !items[0].ProgramAccess {
+	// rather than leave it for when the name is one secret's again. That
+	// one of them asks does not show, since the other does not.
+	if items, err := s.backend.Items(ctx); err != nil || len(items) != 1 || !items[0].ProgramAccess || items[0].AskBeforeUse {
 		t.Errorf("items %+v, %v", items, err)
 	}
 	if err := storetest.SetAccess(ctx, s.backend, "github/TOKEN", false); !store.IsKind(err, store.KindConflict) || len(s.grants.ids) != 1 {
@@ -432,6 +436,24 @@ func TestBackendRefusesAmbiguousAndForeignKeys(t *testing.T) {
 	s.add("deploy/KEY", "value", store.Details{})
 	if got, err := s.read(s.backend, "deploy/KEY"); err != nil || got != "value" {
 		t.Errorf("another entry read %q, %v", got, err)
+	}
+	// An aggregate listing cannot establish that a change is a no-op.
+	// Refuse the batch before approval, even if the other entry comes first.
+	entries := store.New(s.backend, new(storetest.Recorder))
+	duplicate := store.Ref{Namespace: "github", Name: "TOKEN"}
+	other := store.Ref{Namespace: "deploy", Name: "KEY"}
+	approve := func(context.Context, string) (string, error) {
+		t.Error("asked about an ambiguous change")
+		return "", context.Canceled
+	}
+	for _, refs := range [][]store.Ref{{duplicate}, {other, duplicate}} {
+		changes, _, err := entries.ChangeAccess(ctx, refs, true, approve)
+		if !store.IsKind(err, store.KindConflict) || len(changes) != 0 {
+			t.Errorf("grant on a duplicate: %v, %v", changes, err)
+		}
+	}
+	if err := entries.ChangeAsk(ctx, duplicate, false, approve); !store.IsKind(err, store.KindConflict) {
+		t.Errorf("stop asking on a duplicate: %v", err)
 	}
 	if items, err := s.backend.Items(ctx); err != nil || len(items) != 2 {
 		t.Errorf("items %+v, %v", items, err)

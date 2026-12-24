@@ -65,20 +65,21 @@ func runGUI() {
 	} else {
 		layoutPath = filepath.Join(dir, layoutFile)
 	}
-	g := newGUI(ctx, store.New(store.Recorded(keychain.New(store.Service), record), record), owner.NewApproval(owner.NativeAuthenticate, owner.Clock, "program access changes in this window").Approve, layoutPath)
+	g := newGUI(ctx, store.New(store.Recorded(keychain.New(store.Service), record), record), owner.NewApproval(owner.NativeAuthenticate, owner.Clock, "changes in this window to what programs may do with entries").Approve, layoutPath)
 	warn := func(err error) { log.Print(err) }
 	service := agent.NewRemote(stores.Connection{ID: stores.ICloud}, record, warn, true)
 	g.service = service
 	g.loadStores = func() (stores.Config, error) { return storesConfig(ctx, service) }
 	g.showSettings = func() { showSettingsWindow(g) }
 	// The service holds a remote store's access token and the owner's
-	// approval of its program access, so the window reaches one through it.
+	// approval of what programs may do with its entries, so the window
+	// reaches one through it.
 	g.remoteStore = func(connection stores.Connection) storeAccess {
 		client := agent.NewWindowRemote(connection, record, warn, true)
 		return storeAccess{store.New(client, record), func(ctx context.Context, ref store.Ref, granted bool) error {
 			_, _, err := client.ChangeProgramAccess(ctx, []store.Ref{ref}, granted)
 			return err
-		}}
+		}, client.ChangeAsk}
 	}
 	mygo.Use(native.Plugin)
 	mygo.App.WhenReady(func() {
@@ -299,9 +300,11 @@ func newGUI(ctx context.Context, s *store.Store, approve store.Approve, layoutPa
 	icloud := storeAccess{s, func(ctx context.Context, ref store.Ref, granted bool) error {
 		_, _, err := s.ChangeAccess(ctx, []store.Ref{ref}, granted, approve)
 		return err
-	}}
+	}, func(ctx context.Context, ref store.Ref, on bool) error { return s.ChangeAsk(ctx, ref, on, approve) }}
 	onlyICloud := stores.Config{Default: stores.ICloud}
-	g := &gui{ctx: ctx, icloud: icloud, stores: onlyICloud, listed: map[string]*listedStore{stores.ICloud: {}},
+	// What the person at the window reads, they chose to read: no entry
+	// asks them before that use.
+	g := &gui{ctx: store.WithOwner(ctx), icloud: icloud, stores: onlyICloud, listed: map[string]*listedStore{stores.ICloud: {}},
 		loadStores: func() (stores.Config, error) { return onlyICloud, nil },
 		layoutPath: layoutPath,
 		clearLater: func(delay time.Duration, fn func()) { time.AfterFunc(delay, fn) }, clearCopy: func() {},

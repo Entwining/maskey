@@ -27,7 +27,7 @@ func (h *harness) rebind() (r *remote, second *storetest.Backend, connectAgain f
 		if connection.Project == "second" {
 			backend = second
 		}
-		return storeAccess{store.New(backend, new(storetest.Recorder)), func(ctx context.Context, ref store.Ref, granted bool) error {
+		return storeAccess{store: store.New(backend, new(storetest.Recorder)), setAccess: func(ctx context.Context, ref store.Ref, granted bool) error {
 			return backend.SetProgramAccess(ctx, ref.String(), "", granted)
 		}}
 	}

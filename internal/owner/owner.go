@@ -1,6 +1,7 @@
-// Package owner asks the Mac's owner to approve changes to program access,
-// and keeps an approval for a few minutes so that several changes need one
-// dialog.
+// Package owner asks the Mac's owner to approve changes to what programs
+// may do with entries, keeping an approval for a few minutes so that several
+// changes need one dialog, and to allow the use of an entry that asks,
+// keeping an answer only where the owner chose that.
 package owner
 
 import (
@@ -27,14 +28,17 @@ const Lifetime = 5 * time.Minute
 // answer this one.
 const DialogWait = 2 * time.Minute
 
-// How an approval was obtained, as the activity record states it.
+// How the owner approved a change or allowed a use, as the activity record
+// states it: in macOS's dialog, in Maskey's window, or by an approval or an
+// answer they gave before.
 const (
 	Dialog = "dialog"
+	Window = "window"
 	Reused = "reused"
 )
 
-// Approval is the owner's approval of changes to program access, held in
-// memory only. A process keeps one for every change it makes.
+// Approval is the owner's approval of changes to what programs may do with
+// entries, held in memory only. A process keeps one for every change it makes.
 type Approval struct {
 	authenticate Authenticate
 	scope        string
@@ -61,20 +65,22 @@ func NewApproval(authenticate Authenticate, clock func() (time.Duration, bool), 
 // Approve returns Reused when an approval holds, and otherwise asks the
 // owner, giving reason, and returns Dialog once the owner authenticates.
 func (a *Approval) Approve(ctx context.Context, reason string) (string, error) {
-	if a.holds() {
+	if a.holds() && ctx.Err() == nil {
 		return Reused, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, DialogWait)
 	defer cancel()
 	select {
 	case a.gate <- struct{}{}:
+		defer func() { <-a.gate }()
 	case <-ctx.Done():
+	}
+	if ctx.Err() != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return "", &store.Error{Kind: store.KindCancelled, Message: "no authentication within two minutes"}
 		}
 		return "", &store.Error{Kind: store.KindCancelled, Message: "cancelled"}
 	}
-	defer func() { <-a.gate }()
 	if a.holds() {
 		return Reused, nil
 	}

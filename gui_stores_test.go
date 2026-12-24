@@ -34,6 +34,9 @@ func (h *harness) addRemote() *remote {
 		return storeAccess{store.New(r.backend, new(storetest.Recorder)), func(ctx context.Context, ref store.Ref, granted bool) error {
 			r.changes = append(r.changes, ref.String())
 			return r.backend.SetProgramAccess(ctx, ref.String(), "", granted)
+		}, func(ctx context.Context, ref store.Ref, on bool) error {
+			r.changes = append(r.changes, "ask "+ref.String())
+			return r.backend.SetAskBeforeUse(ctx, ref.String(), "", on)
 		}}
 	}
 	return r
@@ -278,6 +281,11 @@ func TestSameReferenceInTwoStores(t *testing.T) {
 	if _, err := h.backend.Get(context.Background(), "app/API_TOKEN"); !store.IsKind(err, store.KindNotGranted) {
 		t.Fatalf("the entry in iCloud Keychain changed: %v", err)
 	}
+	h.click("Ask before use")
+	if !slices.Equal(r.changes[1:], []string{"ask app/API_TOKEN"}) || h.dialogs != 0 || !h.g.attributes(token).AskBeforeUse || h.attributes("app/API_TOKEN").AskBeforeUse {
+		t.Fatalf("changes %v, the window's dialogs %d, listed %+v and %+v", r.changes, h.dialogs, h.g.attributes(token), h.attributes("app/API_TOKEN"))
+	}
+	h.click("Ask before use")
 	h.chooseRow(token, "Edit")
 	if f := h.g.form; !f.open || f.from != token || f.value != "synthetic-work-7d10" {
 		t.Fatalf("the form is open %v for %v, holding work's value %v", f.open, f.from, f.value == "synthetic-work-7d10")
@@ -304,7 +312,7 @@ func TestSameReferenceInTwoStores(t *testing.T) {
 	h.click("Show Value")
 	shown := h.g.revealed == tokenValue
 	h.click("Program access")
-	if !shown || h.dialogs != 1 || len(r.changes) != 1 {
+	if !shown || h.dialogs != 1 || len(r.changes) != 3 {
 		t.Fatalf("iCloud Keychain's value shown %v, dialogs %d, changes of work %v", shown, h.dialogs, r.changes)
 	}
 }
