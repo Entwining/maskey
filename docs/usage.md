@@ -33,6 +33,14 @@ Each selected entry sets a variable of the same name, replacing an inherited one
 
 Interactive and full-screen programs can use a terminal when stdin and stdout are foreground terminals. Ctrl-Z suspends the command and `fg` resumes it. If stdin or stdout is not a foreground terminal, or an ordinary credential or a value `--mask-env` masks contains a control character, `mk run` uses pipes. Redirecting only stderr leaves the child's terminal available.
 
+For npm, store the token once with `mk set npm/NPM_TOKEN`. In `~/.npmrc`, use the following line for the npm registry, keeping `${NPM_TOKEN}` literal.
+
+```ini
+//registry.npmjs.org/:_authToken=${NPM_TOKEN}
+```
+
+Run `mk run npm/NPM_TOKEN -- npm whoami` to check authentication. npm expands the reference from its environment. Use `mk run` for each command that needs the token and only in projects you trust, since scripts npm starts can inherit it.
+
 `mk --help` and `mk <command> --help` describe command syntax, flags, and examples. For scripts, `mk help exit-codes` describes error kinds, exit statuses, JSON output, and how to handle partial or uncertain writes.
 
 ## SSH keys
