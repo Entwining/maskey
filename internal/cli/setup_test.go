@@ -39,7 +39,7 @@ ok       skill        linked in ~/.claude/skills and ~/.agents/skills
 	h.backend.Before = func(string, string) error { return &store.Error{Kind: store.KindLocked, Message: "locked"} }
 	outcome, stdout, stderr := h.run(t, "", "doctor")
 	if outcome.Code != 6 || stderr != "" || !strings.HasPrefix(stdout, "error    interpreter  no interpreter\nerror    keychain     locked\n                      hint: unlock this Mac, then retry\n") ||
-		!strings.Contains(stdout, "hint: run mk setup in a normal terminal so Bitwarden stores, program access changes, and sandboxed commands can reach the Maskey service\n") {
+		!strings.Contains(stdout, "hint: run mk setup in a normal terminal so Bitwarden stores, program access changes, entries that ask before use, and sandboxed commands can reach the Maskey service\n") {
 		t.Fatalf("doctor: %+v %q %q", outcome, stdout, stderr)
 	}
 	outcome, stdout, _ = h.run(t, "", "doctor", "--json")

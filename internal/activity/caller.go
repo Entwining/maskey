@@ -1,9 +1,11 @@
 package activity
 
 import (
+	"cmp"
 	"math"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 // Bounds that keep a record far below the size one write appends whole.
@@ -60,25 +62,36 @@ func lineage(pid int, notAfter int64, lookup func(int) (process, bool)) Caller {
 	if !ok || p.start > notAfter {
 		return c
 	}
-	c.Exe = p.program()
+	c.Exe = cmp.Or(p.path, p.name)
 	for len(c.Chain) < maxAncestors && p.parent > launchdPID {
 		parent, ok := lookup(p.parent)
 		if !ok || parent.start > p.start {
 			break
 		}
-		c.Chain = append(c.Chain, parent.program())
+		c.Chain = append(c.Chain, cmp.Or(parent.path, parent.name))
 		p = parent
+	}
+	if p.parent > launchdPID {
+		// A partial chain cannot identify a repeat of a confirmed use.
+		c.Chain = append(c.Chain, "")
 	}
 	return c
 }
 
-// program is p's executable path, or its name where the kernel withholds
-// the path, with the head kept: it names the app bundle.
-func (p process) program() string {
-	program := p.path
-	if program == "" {
-		program = p.name
+// Programs is the full identity for confirmation. An empty path marks
+// a gap, including a path that would not survive the window's JSON input.
+func (c Caller) Programs() []string {
+	paths := append([]string{c.Exe}, c.Chain...)
+	for i, path := range paths {
+		if !utf8.ValidString(path) {
+			paths[i] = ""
+		}
 	}
+	return paths
+}
+
+// Only the log shortens a path. Keep the head, which names the app bundle.
+func logged(program string) string {
 	if len(program) <= maxPath {
 		return program
 	}

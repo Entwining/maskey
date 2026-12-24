@@ -95,7 +95,7 @@ func doctor(cmd *cobra.Command, env *Env) error {
 	}
 	// Commands can still use iCloud Keychain directly without the service.
 	if err := env.CheckService(ctx); err != nil {
-		recovery := "run mk setup in a normal terminal so Bitwarden stores, program access changes, and sandboxed commands can reach the Maskey service"
+		recovery := "run mk setup in a normal terminal so Bitwarden stores, program access changes, entries that ask before use, and sandboxed commands can reach the Maskey service"
 		// A service that answered runs, and failed its own host check.
 		if !store.IsKind(err, store.KindUnavailable) {
 			recovery = doctorRecovery(store.KindOf(err))
@@ -174,8 +174,9 @@ func setupCommand(env *Env) *cobra.Command {
 		Use:   "setup [--json]",
 		Short: "Install the Maskey service",
 		Long: `Install and start the per-user Maskey service. Bitwarden stores,
-mk grant, and mk revoke always use it. The service also handles Keychain
-requests from sandboxed commands.
+mk grant, mk revoke, and every use of an entry that asks before use
+always go through it. The service also handles Keychain requests from
+sandboxed commands.
 
 Run outside the agent sandbox so the service can reach the Keychain.
 The service verifies that callers are the same signed Maskey executable.

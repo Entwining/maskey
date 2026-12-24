@@ -16,7 +16,7 @@ import (
 // A process that may not read this Mac's stores gets them from the service.
 func TestClientReadsTheStoresThroughTheService(t *testing.T) {
 	registry := &twoStores{icloud: storetest.New(), work: storetest.New()}
-	path, _, _ := startTestRegistry(t, registry, new(storetest.Recorder), nil, nil, notReplaced)
+	path, _, _ := startTestRegistry(t, registry, new(storetest.Recorder), nil, nil, nil, notReplaced)
 	client := New(unreachable(), new(storetest.Recorder), nil, false)
 	client.path = path
 	config, err := client.Stores(context.Background())
@@ -44,7 +44,7 @@ func TestRequestsReachOnlyTheConnectionTheyWereMadeFor(t *testing.T) {
 	registry := &twoStores{icloud: storetest.New(), work: work}
 	inService := new(storetest.Recorder)
 	approve := func(context.Context, string) (string, error) { return "dialog", nil }
-	path, _, _ := startTestRegistry(t, registry, inService, nil, approve, notReplaced)
+	path, _, _ := startTestRegistry(t, registry, inService, nil, approve, nil, notReplaced)
 
 	current := NewRemote(workStore, new(storetest.Recorder), nil, true)
 	current.path = path
@@ -76,6 +76,40 @@ func TestRequestsReachOnlyTheConnectionTheyWereMadeFor(t *testing.T) {
 	}
 	want := []string{"delete test/NAME conflict", "update test/NAME conflict", "read test/NAME conflict", "grant test/NAME conflict"}
 	if got := outcomes(inService); !slices.Equal(got, want) {
+		t.Errorf("the service recorded %v, want %v", got, want)
+	}
+}
+
+func TestWindowChangesOnlyTheListedSecret(t *testing.T) {
+	ctx := context.Background()
+	work := storetest.New()
+	ref := store.Ref{Namespace: "test", Name: "NAME"}
+	work.PutWithID(ref.String(), []byte("synthetic"), "first")
+	inService := new(storetest.Recorder)
+	approve := func(context.Context, string) (string, error) { return "dialog", nil }
+	path, _, _ := startTestRegistry(t, only{work}, inService, nil, approve, nil, notReplaced)
+	client := NewWindowRemote(workStore, new(storetest.Recorder), nil, true)
+	client.path = path
+	listed := func() context.Context {
+		t.Helper()
+		items, err := client.Items(ctx)
+		if err != nil || len(items) != 1 || items[0].ID != "" {
+			t.Fatalf("window listing: %+v, %v", items, err)
+		}
+		return store.WithSelection(ctx, items[0].WindowTag())
+	}
+	stale := listed()
+	work.PutWithID(ref.String(), []byte("replacement"), "second")
+	if _, _, err := client.ChangeProgramAccess(stale, []store.Ref{ref}, true); !store.IsKind(err, store.KindConflict) {
+		t.Fatalf("grant for a replacement: %v", err)
+	}
+	if err := client.ChangeAsk(stale, ref, false); !store.IsKind(err, store.KindConflict) {
+		t.Fatalf("no-op for a replacement: %v", err)
+	}
+	if err := client.ChangeAsk(listed(), ref, true); err != nil {
+		t.Fatalf("after refresh: %v", err)
+	}
+	if got, want := outcomes(inService), []string{"grant test/NAME conflict", "ask_off test/NAME conflict", "ask_on test/NAME ok"}; !slices.Equal(got, want) {
 		t.Errorf("the service recorded %v, want %v", got, want)
 	}
 }

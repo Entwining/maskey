@@ -62,10 +62,18 @@ func (b *Backend) Read(ctx context.Context, accounts []string) (map[string]store
 	defer b.mu.Unlock()
 	b.Reads = append(b.Reads, slices.Clone(accounts))
 	values := map[string]store.Stored{}
+	var asking store.Unconfirmed
 	for _, account := range accounts {
 		if item, ok := b.items[account]; ok {
+			if item.AskBeforeUse && !store.Confirmed(ctx, account, "") {
+				asking.Add(account, "")
+				continue
+			}
 			values[account] = store.Stored{Value: slices.Clone(item.value), Kind: item.Kind}
 		}
+	}
+	if len(asking.IDs) > 0 {
+		return nil, &asking
 	}
 	return values, nil
 }
@@ -82,6 +90,9 @@ func (b *Backend) Get(ctx context.Context, account string) ([]byte, error) {
 	}
 	if !found.ProgramAccess {
 		return nil, &store.Error{Kind: store.KindNotGranted, Message: "program access is not granted"}
+	}
+	if found.AskBeforeUse && !store.Confirmed(ctx, account, "") {
+		return nil, &store.Unconfirmed{IDs: map[string]string{account: ""}}
 	}
 	return slices.Clone(found.value), nil
 }
@@ -158,6 +169,25 @@ func (b *Backend) SetProgramAccess(ctx context.Context, account, _ string, grant
 	return nil
 }
 
+func (b *Backend) SetAskBeforeUse(ctx context.Context, account, _ string, on bool) error {
+	op := "ask_off"
+	if on {
+		op = "ask_on"
+	}
+	if err := b.before(op, account); err != nil {
+		return err
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	changed, ok := b.items[account]
+	if !ok {
+		return &store.Error{Kind: store.KindNotFound, Message: "the entry does not exist"}
+	}
+	changed.AskBeforeUse, changed.Modified = on, b.Now()
+	b.items[account] = changed
+	return nil
+}
+
 func (b *Backend) Delete(ctx context.Context, account string) error {
 	if err := b.before("delete", account); err != nil {
 		return err
@@ -174,9 +204,13 @@ func (b *Backend) Delete(ctx context.Context, account string) error {
 // Put stores an item without details directly, bypassing the store's account
 // encoding.
 func (b *Backend) Put(account string, value []byte) {
+	b.PutWithID(account, value, "")
+}
+
+func (b *Backend) PutWithID(account string, value []byte, id string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.items[account] = item{slices.Clone(value), store.Attributes{Modified: b.Now()}}
+	b.items[account] = item{slices.Clone(value), store.Attributes{Modified: b.Now(), ID: id}}
 }
 
 var _ store.Backend = (*Backend)(nil)

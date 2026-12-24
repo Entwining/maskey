@@ -128,16 +128,17 @@ func TestEditKeepsFieldsInPlace(t *testing.T) {
 	}
 }
 
-// Program access's field is no taller than the Value field, and the info
-// icon after its state explains it when the pointer rests there.
+// The fields of Program access and Ask before use are no taller than the
+// Value field, and the info icon after a state explains it when the pointer
+// rests there.
 func TestAccessInfo(t *testing.T) {
 	h := newHarness(t)
 	h.click("URL")
 	// Each of these is the middle of its field: a one-line field's label, or
 	// the Value row's tallest control. With P the step between one-line
-	// fields and X the step from Kind to Value, Modified's middle is 3X-P
-	// below Value's when Program access, between them, is as tall as the
-	// Value field, and less where it is shorter.
+	// fields and X the step from Kind to Value, Modified's middle is 5X-2P
+	// below Value's when the two fields between them are as tall as the
+	// Value field, and less where they are shorter.
 	middle := func(s string) float32 {
 		r, ok := h.tt.Find(s)
 		if !ok {
@@ -146,7 +147,7 @@ func TestAccessInfo(t *testing.T) {
 		return r.Y + r.H/2
 	}
 	name, kind, value, modified := middle("Name"), middle("Kind"), middle("Show Value"), middle("Modified")
-	if step, want := modified-value, 3*(value-kind)-(kind-name); step-want > 0.5 {
+	if step, want := modified-value, 5*(value-kind)-2*(kind-name); step-want > 0.5 {
 		t.Fatalf("Modified is %v below the Value field, want at most %v", step, want)
 	}
 	shown := func() int { return strings.Count(strings.Join(h.tt.Texts(), "\n"), accessCaption) }

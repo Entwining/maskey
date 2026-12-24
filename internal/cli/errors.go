@@ -10,6 +10,7 @@ import (
 
 	"github.com/Entwining/maskey/internal/runner"
 	"github.com/Entwining/maskey/internal/store"
+	"github.com/Entwining/maskey/internal/stores"
 )
 
 // Kinds of failure the command line adds to the store's.
@@ -263,14 +264,23 @@ func recovery(env *Env, cmd *cobra.Command, err error, e *store.Error) string {
 		return "check program_access in mk list --json before repeating the change"
 	case e.Kind == store.KindNotGranted && e.Ref != nil:
 		return "use mk run " + e.Ref.String() + " -- <command>, or ask the owner to grant program access"
-	case e.Kind == store.KindConflict && cmd.Name() == "run":
+	case e.SelectorConflict:
 		return "select only the entry you intend for that NAME, as <namespace>/<NAME>"
+	case e.Kind == store.KindConflict && env.connection.Type == stores.Bitwarden:
+		return bitwardenConflict(env, e)
 	case e.Kind == store.KindExists && cmd.Name() == "set":
 		return "it was created after mk checked; run mk set again to replace it"
 	case e.Kind == store.KindExists && cmd.Name() == "install":
 		return "move it away, then run mk skill install again"
 	}
 	return recoveries[e.Kind]
+}
+
+func bitwardenConflict(env *Env, e *store.Error) string {
+	if e.Ref == nil {
+		return listStoresHint
+	}
+	return "ask the owner to check the entry and resolve any duplicate names in Bitwarden, then run mk store sync " + env.connection.ID
 }
 
 // flagError rebuilds pflag's errors from the flags mk defines, because its

@@ -100,5 +100,8 @@ func TestApprovalSharesOneDialog(t *testing.T) {
 		if counts[Dialog] != 1 || counts[Reused] != 2 || dialogs.Load() != 1 {
 			t.Fatalf("approvals %v after %d dialogs, want one dialog shared", counts, dialogs.Load())
 		}
+		if how, err := approval.Approve(expired, "abandoned"); !store.IsKind(err, store.KindCancelled) || how != "" {
+			t.Errorf("withdrawn request after approval: %q, %v", how, err)
+		}
 	})
 }

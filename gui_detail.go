@@ -136,7 +136,10 @@ func (g *gui) entryCard(c *ui.Context, id entryID) {
 			})
 		},
 		func() {
-			cardField(c, "Program access", func() { g.accessSwitch(c, id, attributes.ProgramAccess) })
+			cardField(c, "Program access", func() { g.settingSwitch(c, id, accessWrite, attributes.ProgramAccess) })
+		},
+		func() {
+			cardField(c, "Ask before use", func() { g.settingSwitch(c, id, askWrite, attributes.AskBeforeUse) })
 		},
 	)
 	if attributes.Notes != "" {
@@ -148,41 +151,60 @@ func (g *gui) entryCard(c *ui.Context, id entryID) {
 		modified := attributes.Modified.Local().Format(time.DateTime)
 		fields = append(fields, func() { cardField(c, "Modified", func() { line(modified, "") }) })
 	}
-	card(c, fields...)
+	key := struct {
+		entryID
+		local, remote string
+	}{id, attributes.ID, attributes.Tag}
+	card(c.Key(key), fields...)
 }
 
-func (g *gui) accessSwitch(c *ui.Context, id entryID, granted bool) {
+// settingSwitch shows and changes one of the two things the owner decides
+// about programs' use of an entry: its program access, or with askWrite
+// whether it asks before use.
+func (g *gui) settingSwitch(c *ui.Context, id entryID, action writeAction, stored bool) {
 	t := c.Theme()
 	v, h := inputPadding(t)
-	changing := g.writing(id) && g.write.action == accessWrite
-	on := granted
+	key, caption, working := "access", accessCaption, "Changing program access"
+	if action == askWrite {
+		key, caption, working = "ask", askCaption, "Changing Ask before use"
+	}
+	changing := g.writing(id) && g.write.action == action
+	on := stored
 	if changing {
-		on = g.write.accessTo
+		on = g.write.to
 	}
 	ui.Row(c).Gap(8).AlignItems(ui.Center).PaddingY(v + 1).PaddingStart(h + 1).Children(func() {
 		// The icon sits close by the state, as a note on it rather than a
 		// control of its own.
 		ui.Row(c).Gap(5).AlignItems(ui.Center).Grow(1).Children(func() {
-			ui.Text(c, accessState(on)).TextColor(t.Text)
-			ui.Icon(c, infoIcon).Size(22*iconScale, 22*iconScale).Tooltip(accessCaption)
+			ui.Text(c, settingState(action, on)).TextColor(t.Text)
+			ui.Icon(c, infoIcon).Size(22*iconScale, 22*iconScale).Tooltip(caption)
 		})
 		if changing {
-			ui.Spinner(c).Size(14, 14).Label("Changing program access")
+			ui.Spinner(c).Size(14, 14).Label(working)
 		}
 		// The key keeps the switch's focus and animation while the spinner
 		// before it comes and goes.
-		lineRow(c).Key("access").Children(func() {
-			if ui.Switch(c.Key("access"), &on).Disabled(g.write != nil).Description(accessCaption).Changed() {
-				g.changeAccess(id, on)
+		lineRow(c).Key(key).Children(func() {
+			if ui.Switch(c.Key(key), &on).Disabled(g.write != nil).Description(caption).Changed() {
+				g.changeSetting(id, action, on)
 			}
 		})
 	})
 }
 
-const accessCaption = "When allowed, any program running as you can obtain this value."
+const (
+	accessCaption = "When allowed, any program running as you can obtain this value."
+	askCaption    = "When on, a program's use of this value waits for you to allow it in a Maskey window."
+)
 
-func accessState(granted bool) string {
-	if granted {
+func settingState(action writeAction, on bool) string {
+	switch {
+	case action == askWrite && on:
+		return "Always"
+	case action == askWrite:
+		return "Never"
+	case on:
 		return "Allowed"
 	}
 	return "Not allowed"
@@ -273,14 +295,20 @@ func (g *gui) formCard(c *ui.Context, submitting bool) {
 		},
 	)
 	if f.from != (entryID{}) {
-		// Keep program access read-only here: saving must not overwrite a
-		// concurrent grant or revoke. The row preserves the detail layout.
-		fields = append(fields, func() {
-			cardField(c, "Program access", func() {
-				v, h := inputPadding(t)
-				ui.Text(c, accessState(g.attributes(f.from).ProgramAccess)).TextColor(t.Text).Padding(v+1, h+1)
-			})
-		})
+		// Keep the two switches' states read-only here: saving must not
+		// overwrite a concurrent change. The rows preserve the detail layout.
+		readOnly := func(label string, action writeAction, on bool) func() {
+			return func() {
+				cardField(c, label, func() {
+					v, h := inputPadding(t)
+					ui.Text(c, settingState(action, on)).TextColor(t.Text).Padding(v+1, h+1)
+				})
+			}
+		}
+		attributes := g.attributes(f.from)
+		fields = append(fields,
+			readOnly("Program access", accessWrite, attributes.ProgramAccess),
+			readOnly("Ask before use", askWrite, attributes.AskBeforeUse))
 	}
 	fields = append(fields, func() {
 		cardField(c, "Notes", func() {

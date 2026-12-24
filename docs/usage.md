@@ -16,7 +16,7 @@ Choose Show Value to reveal an entry without granting program access. Copy Value
 
 In a terminal, `mk set <namespace>/<NAME>` hides single-line input and asks before replacing an existing value. For multiline input, use the window or supply a pipe or file to `mk set --stdin`. This replaces without asking, and a terminal echoes anything typed into stdin. A single-line value loses its trailing LF or CRLF. Accepted multiline input keeps its bytes unless an SSH key import removes a passphrase. Empty values and NUL bytes are rejected, and Bitwarden values must be UTF-8.
 
-`mk list` shows references. `mk list --json` adds kind, program access, and modification time when known. Names are case-sensitive. Both `mk set` and the window's Name field warn if a new reference differs from one in the same store only in case. `mk rename` moves an entry within its store with its value and details.
+`mk list` shows references. `mk list --json` adds kind, program access, whether the entry asks before use, and modification time when known. Names are case-sensitive. Both `mk set` and the window's Name field warn if a new reference differs from one in the same store only in case. `mk rename` moves an entry within its store with its value and details.
 
 The window's Delete confirmation names the entry and its store. Deleting an iCloud entry removes it from every Mac syncing that Keychain. Deleting a Bitwarden entry moves it to Bitwarden's trash and removes it from the shared project for everyone. Maskey cannot undo either deletion.
 
@@ -92,6 +92,20 @@ Every write saves the file's previous bytes under `~/Library/Caches/io.github.en
 
 A change requires macOS owner authentication with your login password, Touch ID, or Apple Watch. An approval can be reused for five minutes. The CLI, the window's iCloud changes, and the window's Bitwarden changes each keep a separate approval. An entry already in the requested state needs none. Interrupting `mk grant` or `mk revoke` withdraws a pending approval. After approval, interrupting the client does not cancel the write. Replacing, editing, or renaming an entry preserves its grant.
 
+## Ask before use
+
+Turn on an entry's Ask before use switch to confirm a program's use of it. `mk run`, `mk get`, `mk env set --entry`, and `mk set --from` then wait while a Maskey window shows the program that asks, the `mk` command it ran, and the folder it ran in. Authenticate in the window with Touch ID or Apple Watch, or choose Use Password… for macOS's dialog, to allow that one command. Deny, Escape, or closing the window refuses it. If you deny the request or leave it unanswered for two minutes, `mk` returns `cancelled`. An unattended job needs an answer that still applies. Showing, copying, or editing the value in the window asks nothing.
+
+An answer allows one command. Tick "Allow this again for the next 10 minutes" before you authenticate to let the same programs run the same `mk` command from the same folder for the same entries. Maskey compares the executable paths in the chain, even when the heading shows a shorter name. The option is unavailable when Maskey cannot establish the whole chain, command or folder. Maskey asks again when an iCloud item's creation or modification date changes, or when a Bitwarden name points to a different project or secret.
+
+The 10 minutes start when you answer. Repeating the command does not extend them. Maskey holds the answer in the service's memory until it expires or the service stops. `mk activity --full` marks each use `window` or `reused`.
+
+The switch is independent of Program access, which decides whether `mk get` gives a program the raw value at all. An entry with both asks before `mk get`; one that asks without Program access still refuses `mk get` with `not_granted`, without a window.
+
+Only the window changes the switch, after the owner authentication that Program access requires. `mk` has no command for it, so a program cannot ask you to turn it off. Replacing, editing, or renaming an entry keeps the setting. Asking needs [the Maskey service](install.md#set-up-the-command-line), which shows the window; without it, using such an entry fails with `unavailable`. `mk list --json` shows `ask_before_use`.
+
+The setting belongs to the entry and syncs with it through iCloud Keychain or the Bitwarden project, so the entry asks on every Mac. Update Maskey on each of them first. A version before 0.0.17 does not ask for an iCloud entry and clears the setting when it changes that entry's Program access. It does not list a Bitwarden entry that asks, so do not create that name again from such a Mac: the project would hold two secrets for one entry, which fail with `conflict` until you give the secrets distinct names in Bitwarden.
+
 ## Stores
 
 iCloud Keychain is built in as `icloud`. To share entries across Apple Accounts, [set up the Maskey service](install.md#set-up-the-command-line) on each Mac and connect it to the same [Bitwarden Secrets Manager project](https://bitwarden.com/products/secrets-manager/). Give each Mac its own machine account with read and write access to that project so you can revoke one Mac independently. Create an access token for the account. In Maskey > Settings…, choose Add Bitwarden Store…, enter the token and select the region. You can also connect from a terminal and create an entry in that store.
@@ -107,7 +121,7 @@ Adding a store leaves the default unchanged. Entry commands use this Mac's defau
 
 When several stores are connected, use the Stores Shown button at the end of the sidebar's first item to show one store or All Stores. Your chosen namespace and entry stay selected while their store is shown. All Stores groups namespaces and search results by store. To add an empty store's first entry, choose it in the New Entry form.
 
-In Bitwarden, `github/GITHUB_TOKEN#token` is the secret for the Token entry `github/GITHUB_TOKEN`. Its note holds the entry's notes. Secrets without a valid Maskey reference and kind are ignored. Two secrets naming the same entry cause `conflict` until one is renamed or deleted in Bitwarden. When two Macs change the same entry, the later write replaces the earlier one.
+In Bitwarden, `github/GITHUB_TOKEN#token` is the secret for the Token entry `github/GITHUB_TOKEN`, and `github/GITHUB_TOKEN#token+ask` once the entry [asks before use](#ask-before-use). Its note holds the entry's notes. Secrets without a valid Maskey reference and kind are ignored. Two secrets naming the same entry cause `conflict` until one is renamed or deleted in Bitwarden. When two Macs change the same entry, the later write replaces the earlier one.
 
 Reads can reuse a snapshot less than five minutes old or fall back to [the saved copy during an outage](security.md#bitwarden-stores). Choose Sync Now in Settings or run `mk store sync <name>` for a fresh copy on this Mac. After an upgrade that changes the snapshot format, each Mac needs one successful refresh per store before it can read offline. Creating, editing, renaming, and deleting Bitwarden entries require a live connection. These writes are never queued. Program access belongs to this Mac and can be changed offline for a cached entry.
 
@@ -121,7 +135,7 @@ With `--json`, a successful `mk store add`, `remove`, `token`, `default`, or `sy
 
 ## Activity
 
-`mk activity` groups this Mac's recorded entry operations over the past week by default, including refused grants and revokes. Use `--full` for individual records and the caller information macOS made available. For SSH, the record covers the key read at the start of `mk run`. It does not track individual signatures.
+`mk activity` groups this Mac's recorded entry operations over the past week by default, including refused grants and revokes, and uses of an entry that asks which you did not allow, as a `read` or `get` that ended `cancelled`. Use `--full` for individual records and the caller information macOS made available. For SSH, the record covers the key read at the start of `mk run`. It does not track individual signatures.
 
 Use `mk activity --store <name>` to filter by the recorded name, even after a store is removed. Records without a store name count as `icloud`. Without the flag, selectors match across stores. Entries appear as `icloud:github/GITHUB_TOKEN`. The record omits values, notes, command arguments, and environment variables. Maskey keeps the current month's file and the 12 before it in `~/Library/Logs/io.github.entwining.maskey`, removing older ones when it writes a new month's first record.
 

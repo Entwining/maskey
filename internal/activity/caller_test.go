@@ -1,10 +1,12 @@
 package activity
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The ancestry walk over a process table: it stops before launchd and at a
@@ -40,9 +42,9 @@ func TestInvokerLineage(t *testing.T) {
 		chain []string
 	}{
 		{"stops before launchd", 14, "/usr/local/bin/claude", []string{"/bin/zsh", "login", "/Applications/Terminal.app/Contents/MacOS/Terminal"}},
-		{"stops at a reused pid", 23, "/usr/bin/make", []string{"/bin/sh"}},
+		{"stops at a reused pid", 23, "/usr/bin/make", []string{"/bin/sh", ""}},
 		{"parent's pid reused", 21, "", []string{}},
-		{"keeps the nearest ancestors", 112, "/bin/p111", []string{"/bin/p110", "/bin/p109", "/bin/p108", "/bin/p107", "/bin/p106", "/bin/p105", "/bin/p104", "/bin/p103"}},
+		{"keeps the nearest ancestors", 112, "/bin/p111", []string{"/bin/p110", "/bin/p109", "/bin/p108", "/bin/p107", "/bin/p106", "/bin/p105", "/bin/p104", "/bin/p103", ""}},
 		{"parent gone", 99, "", []string{}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -51,8 +53,25 @@ func TestInvokerLineage(t *testing.T) {
 			}
 		})
 	}
-	long := process{path: "/Applications/" + strings.Repeat("é", maxPath)}
-	if got := long.program(); len(got) > maxPath || !strings.HasPrefix(got, "/Applications/é") || !strings.HasSuffix(got, "é") {
-		t.Errorf("a long path keeps %d bytes: %q", len(got), got)
+}
+
+func TestOnlyTheLogShortensAPath(t *testing.T) {
+	path := "/Applications/X" + strings.Repeat("é", maxPath)
+	caller := lineage(3, 0, func(pid int) (process, bool) {
+		return process{parent: pid - 1, path: path + fmt.Sprint(pid)}, true
+	})
+	now := time.Now()
+	l := testLog(t, &now)
+	l.Record(WithCaller(context.Background(), caller), Record{Op: "get", Entry: "ns/A", Result: "ok"})
+	if caller.Exe != path+"3" || caller.Chain[0] != path+"2" {
+		t.Fatal("the confirmation lost the ends of the paths")
+	}
+	lines, _, err := l.Read(now.Add(-time.Second), func(Record) bool { return true })
+	if err != nil || len(lines) != 1 {
+		t.Fatalf("log: %v, %v", lines, err)
+	}
+	got := lines[0].Caller
+	if len(got.Exe) > maxPath || !strings.HasPrefix(got.Exe, "/Applications/Xé") || !strings.HasSuffix(got.Exe, "é") || !slices.Equal(got.Chain, []string{got.Exe}) {
+		t.Errorf("the record should keep the first %d bytes of each path: %+v", maxPath, got)
 	}
 }

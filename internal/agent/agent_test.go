@@ -99,7 +99,7 @@ func TestExchangeAfterRequestSent(t *testing.T) {
 					cancel()
 				}
 				var frame withdrawal
-				if tc.cancel && tc.req.changesAccess() && (decoder.Decode(&frame) != nil || !frame.Cancel) {
+				if tc.cancel && tc.req.needsApproval() && (decoder.Decode(&frame) != nil || !frame.Cancel) {
 					after <- "no withdrawal"
 					return
 				}
@@ -212,21 +212,23 @@ func TestAgentRejectsInvalidRequests(t *testing.T) {
 }
 
 // The service has no field for program access outside grant and revoke, nor
-// one that claims the owner's approval, so a request that sets either is
-// dropped unanswered and writes nothing.
+// one that claims the owner's approval or confirmation, so a request that
+// sets one is dropped unanswered and writes nothing.
 func TestAgentRejectsClientSuppliedAccessAndApproval(t *testing.T) {
 	for _, line := range []string{
 		`{"op":"edit","account":"test/NAME","to":"test/NAME","program_access":true}`,
+		`{"op":"edit","account":"test/ASKS","to":"test/ASKS","ask_before_use":false}`,
 		`{"op":"grant","accounts":["test/NAME"],"auth":"dialog"}`,
+		`{"op":"read","accounts":["test/ASKS"],"confirmed":true}`,
 	} {
-		backend := storetest.New()
+		backend := asking()
 		backend.Put("test/NAME", []byte("synthetic-value"))
 		client, server := net.Pipe()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			defer server.Close()
-			serveRequest(context.Background(), server, nil, only{backend}, new(storetest.Recorder), nil, nil)
+			serveRequest(context.Background(), server, nil, only{backend}, new(storetest.Recorder), nil, nil, nil)
 		}()
 		decoder := json.NewDecoder(client)
 		if err := decoder.Decode(&hello{}); err != nil {
@@ -241,8 +243,9 @@ func TestAgentRejectsClientSuppliedAccessAndApproval(t *testing.T) {
 		}
 		client.Close()
 		<-done
-		if items, err := backend.Items(context.Background()); err != nil || items[0].ProgramAccess {
-			t.Fatalf("after %s: %+v, %v", line, items, err)
+		items, err := backend.Items(context.Background())
+		if err != nil || items[1].ProgramAccess || !items[0].AskBeforeUse || len(backend.Reads) != 0 {
+			t.Fatalf("after %s: %+v, %v, with the reads %v", line, items, err, backend.Reads)
 		}
 	}
 }
@@ -295,7 +298,7 @@ func startRequest(t *testing.T, backend store.Backend, recorder activity.Recorde
 	go func() {
 		defer close(done)
 		defer server.Close()
-		serveRequest(context.Background(), server, nil, only{backend}, recorder, nil, approve)
+		serveRequest(context.Background(), server, nil, only{backend}, recorder, nil, approve, nil)
 	}()
 	t.Cleanup(func() {
 		client.Close()
@@ -489,7 +492,7 @@ func roundTrip(t *testing.T, backend store.Backend, recorder activity.Recorder, 
 	go func() {
 		defer close(done)
 		defer server.Close()
-		serveRequest(ctx, server, nil, only{backend}, recorder, func(context.Context) error { return nil }, approve)
+		serveRequest(ctx, server, nil, only{backend}, recorder, func(context.Context) error { return nil }, approve, nil)
 	}()
 	defer func() {
 		client.Close()

@@ -25,21 +25,25 @@ func activityCommand(env *Env) *cobra.Command {
 		Use:   "activity [--store <name>] [--since <duration|time>] [--full] [--json] [<selector>...]",
 		Short: "Show which programs used entries on this Mac",
 		Long: `Show what Maskey recorded on this Mac: each get, read, add, update, edit,
-delete, grant, and revoke of an entry, its result, and the program that
-asked, with the programs that started it and its terminal. add is a new
-entry from mk set or the window, update is mk set replacing a value, edit
-is mk rename or a change saved in the window, read is mk run, mk env set
---entry, mk set --from comparing values, or the window showing, copying,
-or editing a value, and get is mk get. The record never holds values,
-notes, arguments, or environment variables, and mk activity never reads
-the Keychain.
+delete, grant, revoke, ask_on, and ask_off of an entry, its result, and
+the program that asked, with the programs that started it and its
+terminal. add is a new entry from mk set or the window, update is mk set
+replacing a value, edit is mk rename or a change saved in the window, read
+is mk run, mk env set --entry, mk set --from comparing values, or the
+window showing, copying, or editing a value, get is mk get, and ask_on
+and ask_off are the window's Ask before use switch. A use the owner did
+not allow is a read or get that ended cancelled. The record never holds
+values, notes, arguments, or environment variables, and mk activity never
+reads the Keychain.
 
 By default, mk groups the records by entry, operation, result, and caller,
 with a count and the latest time, newest first; ENTRY is
 <store>:<namespace>/<NAME>, and CALLER names each program
 by its file name, nearest first, and the window as Maskey. --full lists
-each record instead, with full paths, the terminal, and how the owner
-approved a grant or revoke. Selectors, each a namespace or
+each record instead, with full paths, the terminal, how the owner
+approved a grant, revoke, ask_on, or ask_off, and how they allowed the
+use of an entry that asks: window, or reused for an answer they kept in
+the window. Selectors, each a namespace or
 <namespace>/<NAME>, keep only their records. --store keeps records for
 that store name, even if the store has been removed. Records without a
 store name count as icloud. Without --store, selectors match across
@@ -230,8 +234,8 @@ func fullRows(lines []activity.Line) []string {
 	rows := make([]string, len(lines))
 	for i, line := range lines {
 		op, who := line.Op, caller(line.Caller, true)
-		if detail := line.Via + line.Auth; detail != "" {
-			op += " (" + detail + ")"
+		if detail := slices.DeleteFunc([]string{line.Via, line.Auth}, func(s string) bool { return s == "" }); len(detail) > 0 {
+			op += " (" + strings.Join(detail, ", ") + ")"
 		}
 		if line.Caller.TTY != "" {
 			who += " on " + line.Caller.TTY

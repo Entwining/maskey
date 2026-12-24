@@ -288,7 +288,7 @@ func TestJSONOutput(t *testing.T) {
 		want string
 	}{
 		{[]string{"set", "--stdin", "--json", "app/GITHUB_TOKEN"}, `{"results":[{"namespace":"app","name":"GITHUB_TOKEN","action":"created"}]}`},
-		{[]string{"list", "--json"}, `{"entries":[{"namespace":"app","name":"GITHUB_TOKEN","kind":"token","modified":"2026-10-30T13:07:00Z","program_access":false}]}`},
+		{[]string{"list", "--json"}, `{"entries":[{"namespace":"app","name":"GITHUB_TOKEN","kind":"token","modified":"2026-10-30T13:07:00Z","program_access":false,"ask_before_use":false}]}`},
 		{[]string{"rename", "--json", "app/GITHUB_TOKEN", "gh/GITHUB_TOKEN"}, `{"from":{"namespace":"app","name":"GITHUB_TOKEN"},"to":{"namespace":"gh","name":"GITHUB_TOKEN"}}`},
 		{[]string{"delete", "--json", "--yes", "gh/GITHUB_TOKEN"}, `{"results":[{"namespace":"gh","name":"GITHUB_TOKEN","action":"deleted"}]}`},
 		{[]string{"list", "--json"}, `{"entries":[]}`},
@@ -305,6 +305,10 @@ func TestJSONOutput(t *testing.T) {
 	}
 	// A result that cannot be written is an io failure.
 	h.set(t, "app/TOKEN")
+	h.backend.SetAskBeforeUse(context.Background(), "app/TOKEN", "", true)
+	if _, stdout, _ := h.run(t, "", "list", "--json"); !strings.Contains(stdout, `"program_access":false,"ask_before_use":true`) {
+		t.Errorf("an entry that asks before use is listed as %s", stdout)
+	}
 	for _, args := range [][]string{{"list", "--json"}, {"list"}, {"doctor"}, {"skill", "show"}} {
 		var errOut bytes.Buffer
 		if outcome := Run(context.Background(), args, h.env(nil, failingWriter{}, &errOut)); outcome.Code != 12 || errorKind(errOut.String()) != "io" && !strings.HasPrefix(errOut.String(), `{"error":{"kind":"io",`) {

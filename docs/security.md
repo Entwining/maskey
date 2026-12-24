@@ -6,6 +6,10 @@ For an SSH Key entry, `mk run` reads the private key into its own process and gi
 
 Maskey reaches iCloud Keychain through Apple's `/usr/bin/python3`. Another program running as you under that interpreter can access the same items if it can reach the Keychain, bypassing Maskey's program access checks and activity record. A program running as you can also alter the record if it can write to the record's directory. Keychain items remain accessible after this Mac's first unlock since startup, so unattended jobs can use them while the screen is locked.
 
+Ask before use checks programs that go through `mk`. The default answer allows one request. You can let the same programs use the same entries with the same command and folder again for 10 minutes. Maskey compares executable paths, so a different binary or script at the same path can still match. It cannot see what the command does with the value. Another program with its own access to the Keychain or Bitwarden can read the value directly. A writer can clear the setting.
+
+When changing a switch, Maskey checks the iCloud item's creation date against the listing and both its creation and modification dates against the last read. Items with identical timestamps can be indistinguishable. Maskey serializes switch changes on this Mac. Changes on different Macs can still race before Keychain syncs. Check both switches after concurrent edits.
+
 ## Env files
 
 A value `mk env set` writes into an env file is plaintext on disk, which any program that can read the file can obtain. Git ignoring the file only keeps it out of commits. Backups of the file's previous bytes are plaintext too, kept under `~/Library/Caches/io.github.entwining.maskey/env` until `mk env clean` removes them or a later `mk env` write, undo, or clean finds them older than 7 days. `mk run --mask-env` masks what the file held when the command started, except values shorter than 8 bytes and URLs that are only a scheme, host, and port; like all masking, it misses encoded values. `mk env list` shows a URL's scheme, host, and port.
@@ -16,11 +20,11 @@ A Bitwarden access token has its machine account's permissions, which can extend
 
 For offline reads, the service saves only the project's Maskey entries in `~/Library/Application Support/io.github.entwining.maskey/stores`. It seals them with the organization key and uses the store's access token to unlock the copy of that key saved with them. The snapshot has no offline expiration. A remotely deleted entry can remain readable until a successful refresh. A network failure, rate limit, or server error can leave an older copy in use even after connectivity returns. A refresh that reports invalid credentials, denied access, or a missing project makes the service discard that copy.
 
-Program access for a Bitwarden entry is kept in this Mac's Keychain. Someone who can read the project directly in Bitwarden can read the value regardless of that local grant. Removing the store in Maskey removes its token, grants, and saved copy from this Mac.
+Program access for a Bitwarden entry is kept in this Mac's Keychain. Someone who can read the project directly in Bitwarden can read the value regardless of that local grant. Whether an entry asks before use is part of its secret's key, which everyone with write access to the project can change. Removing the store in Maskey removes its token, grants, and saved copy from this Mac.
 
 ## Sandboxed agents
 
-Bitwarden entry operations, including offline reads, and `mk grant` and `mk revoke` require the per-user Maskey service. A sandbox can also use it for iCloud when direct Keychain access is blocked. Allow its Unix socket in the sandbox's network permissions.
+Bitwarden entry operations, including offline reads, `mk grant` and `mk revoke`, and every use of an entry that asks before use require the per-user Maskey service. A sandbox can also use it for iCloud when direct Keychain access is blocked. Allow its Unix socket in the sandbox's network permissions.
 
 ```text
 ~/Library/Application Support/io.github.entwining.maskey/service.sock

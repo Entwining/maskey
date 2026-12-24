@@ -103,7 +103,8 @@ func TestEnvSetFromAnEntry(t *testing.T) {
 	h.set(t, "stripe/STRIPE_KEY")
 	dir := repo(t)
 	file := filepath.Join(dir, ".env.local")
-	writeEnv(t, file, "# keep\nexport STRIPE_KEY = old # note\nOTHER=1\n")
+	const original = "# keep\nexport STRIPE_KEY = old # note\nOTHER=1\n"
+	writeEnv(t, file, original)
 
 	outcome, stdout, stderr := h.run(t, "", "env", "set", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY")
 	noValue(t, stdout+stderr, "synthetic")
@@ -120,7 +121,7 @@ func TestEnvSetFromAnEntry(t *testing.T) {
 		t.Fatalf("%+v %s", outcome, stdout)
 	}
 
-	if outcome, stdout, _ := h.run(t, "", "env", "undo", file); outcome.Code != 0 || !strings.HasPrefix(stdout, "restored ") || readEnv(t, file) != "# keep\nexport STRIPE_KEY = old # note\nOTHER=1\n" {
+	if outcome, stdout, _ := h.run(t, "", "env", "undo", file); outcome.Code != 0 || !strings.HasPrefix(stdout, "restored ") || readEnv(t, file) != original {
 		t.Fatalf("undo: %+v %s", outcome, stdout)
 	}
 	if outcome, stdout, _ := h.run(t, "", "env", "clean", file); outcome.Code != 0 || stdout != "cleaned 0 backups of "+file+"\n" {
@@ -132,6 +133,12 @@ func TestEnvSetFromAnEntry(t *testing.T) {
 	}
 	if outcome, _, stderr := h.run(t, "", "env", "set", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY"); outcome.Code != 6 || strings.Contains(stderr, "mk doctor") || !strings.Contains(stderr, "mk: hint: ") {
 		t.Fatalf("a failed store: %+v %s", outcome, stderr)
+	}
+	h.backend.Before = func(string, string) error {
+		return &store.Error{Kind: store.KindCancelled, Message: "cancelled"}
+	}
+	if outcome, _, stderr := h.run(t, "", "env", "set", "--json", file, "STRIPE_KEY", "--entry", "stripe/STRIPE_KEY"); outcome.Code != 130 || !strings.Contains(stderr, `"recovery":"leave the file unchanged`) || readEnv(t, file) != original {
+		t.Fatalf("cancelled entry read: %+v %s", outcome, stderr)
 	}
 }
 
@@ -517,6 +524,23 @@ func TestRunMaskEnv(t *testing.T) {
 	}
 	if outcome, _, stderr := h.run(t, "", "run", "--store", "work", "--mask-env", filepath.Join(t.TempDir(), "missing"), "--", script); outcome.Code != 125 || errorKind(stderr) != "usage" {
 		t.Fatalf("--store without selectors: %+v %s", outcome, stderr)
+	}
+}
+
+func TestRunMasksValuesAfterEntryConfirmation(t *testing.T) {
+	h := newHarness(t)
+	h.set(t, "app/TOKEN")
+	file := filepath.Join(t.TempDir(), ".env")
+	writeEnv(t, file, "OTHER=before-confirmation\n")
+	h.backend.Before = func(op, _ string) error {
+		if op == "read" {
+			writeEnv(t, file, "OTHER=after-confirmation\n")
+		}
+		return nil
+	}
+	outcome, stdout, stderr := h.run(t, "", "run", "--mask-env", file, "app/TOKEN", "--", "/bin/sh", "-c", `. "$1"; printf '%s %s' "$TOKEN" "$OTHER"`, "sh", file)
+	if outcome.Code != 0 || stdout != "*** ***" {
+		t.Fatalf("run after a rotation: %+v %q %s", outcome, stdout, stderr)
 	}
 }
 

@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -94,20 +96,20 @@ echo '{}'`)
 func TestItems(t *testing.T) {
 	k := fakeInterpreter(t, `cat >/dev/null
 echo '{"ready": true}'
-echo '{"items": [{"account": "ns/A", "modified": 1793365620.25, "program_access": true, "kind": "token", "notes": "rotate in May"}, {"account": "ns/B"}]}'`)
+echo '{"items": [{"account": "ns/A", "id": "first", "modified": 1793365620.25, "program_access": true, "kind": "token", "notes": "rotate in May"}, {"account": "ns/B", "ask_before_use": true}]}'`)
 	items, err := k.Items(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := []store.Item{
-		{Account: "ns/A", Attributes: store.Attributes{Modified: time.Unix(1793365620, 250e6), ProgramAccess: true, Details: store.Details{Kind: store.ValueToken, Notes: "rotate in May"}}},
-		{Account: "ns/B"},
+		{Account: "ns/A", Attributes: store.Attributes{ID: "first", Modified: time.Unix(1793365620, 250e6), ProgramAccess: true, Details: store.Details{Kind: store.ValueToken, Notes: "rotate in May"}}},
+		{Account: "ns/B", Attributes: store.Attributes{AskBeforeUse: true}},
 	}
 	if len(items) != len(want) {
 		t.Fatalf("items %v, want %v", items, want)
 	}
 	for i := range want {
-		if items[i].Account != want[i].Account || !items[i].Modified.Equal(want[i].Modified) || items[i].ProgramAccess != want[i].ProgramAccess || items[i].Details != want[i].Details {
+		if items[i].Account != want[i].Account || items[i].ID != want[i].ID || !items[i].Modified.Equal(want[i].Modified) || items[i].ProgramAccess != want[i].ProgramAccess || items[i].AskBeforeUse != want[i].AskBeforeUse || items[i].Details != want[i].Details {
 			t.Errorf("item %d is %+v, want %+v", i, items[i], want[i])
 		}
 	}
@@ -136,13 +138,44 @@ echo '{"values": {"ns/A": {"value": "`+base64.StdEncoding.EncodeToString(value)+
 	}
 }
 
+// The helper keeps the values of entries that ask before use until the
+// request names them as confirmed by the owner, and names those entries
+// instead. The request names only entries the context confirms.
+func TestUnconfirmed(t *testing.T) {
+	k := fakeInterpreter(t, `echo '{"ready": true}'
+if grep -Eq '"confirmed":\{"ns/A":("first"|null)\}'; then echo '{"value": "dg==", "values": {"ns/A": {"value": "dg=="}}}'; else echo '{"unconfirmed": {"ns/A":"first"}}'; fi`)
+	ctx := context.Background()
+	var unconfirmed *store.Unconfirmed
+	if _, err := k.Read(ctx, []string{"ns/A", "ns/B"}); !errors.As(err, &unconfirmed) || !maps.Equal(unconfirmed.IDs, map[string]string{"ns/A": "first"}) {
+		t.Errorf("Read: %v, want ns/A unconfirmed", err)
+	}
+	if _, err := k.Get(ctx, "ns/A"); !errors.As(err, &unconfirmed) {
+		t.Errorf("Get: %v, want it unconfirmed", err)
+	}
+	if _, err := k.Read(store.WithConfirmed(ctx, map[string]store.Confirmation{"ns/B": {How: "window"}}), []string{"ns/A", "ns/B"}); !errors.As(err, &unconfirmed) {
+		t.Errorf("Read confirmed for another entry: %v, want ns/A unconfirmed", err)
+	}
+	if _, err := k.Read(store.WithOwner(ctx), []string{"ns/A"}); err != nil {
+		t.Errorf("owner Read: %v", err)
+	}
+	ctx = store.WithConfirmed(ctx, map[string]store.Confirmation{"ns/A": {ID: "first", How: "window"}, "ns/C": {How: "reused"}})
+	if values, err := k.Read(ctx, []string{"ns/A"}); err != nil || string(values["ns/A"].Value) != "v" {
+		t.Errorf("confirmed Read: %v, %v", values, err)
+	}
+	if value, err := k.Get(ctx, "ns/A"); err != nil || string(value) != "v" {
+		t.Errorf("confirmed Get: %q, %v", value, err)
+	}
+}
+
 // The helper writes and reads program access with Core Foundation and
 // Security replaced by Python objects, so no Keychain call runs. Only a
 // CFData holding a JSON object whose program_access member is true grants
 // it; any other content of kSecAttrGeneric, as another tool or a later
 // version may write, does not. Only grant and revoke write it, and get
 // returns no value without it. read returns each value with the kind of
-// the item it came from.
+// the item it came from. ask_before_use is a member of the same object:
+// writing either member keeps the object's others, and neither get nor read
+// returns the value of an item that asks unless the request is confirmed.
 func TestHelperProgramAccess(t *testing.T) {
 	if _, err := os.Stat(Interpreter); err != nil {
 		t.Skip("no Apple interpreter")
@@ -153,13 +186,14 @@ exec(sys.stdin.read(), helper)
 
 import ctypes
 # The item SecItemCopyMatching finds, which its result points to.
-found = {}
+created, modified = "kSecAttrCreationDate", "kSecAttrModificationDate"
+found = {created: 10.125, modified: 12.375}
 
 class Fake(helper["Keychain"]):
     def __init__(self):
         self.owned = []
         lookup = lambda d, key: (found if isinstance(d, ctypes.c_void_p) else d).get(key)
-        self.cf = types.SimpleNamespace(CFDictionaryGetValue=lookup, CFGetTypeID=type, CFDataGetTypeID=lambda: bytes)
+        self.cf = types.SimpleNamespace(CFDictionaryGetValue=lookup, CFDateGetAbsoluteTime=float, CFGetTypeID=type, CFDataGetTypeID=lambda: bytes)
         self.sec = types.SimpleNamespace(SecItemUpdate=self.update, SecItemCopyMatching=self.match)
     def match(self, query, result):
         result._obj.value = 1
@@ -173,11 +207,10 @@ class Fake(helper["Keychain"]):
     def data(self, cf_data): return cf_data
     def value_data(self, value): return bytes(value)
     def dictionary(self, pairs): return dict(pairs)
-    def query(self, service, account=None, extra=()): return account
 
 def change(op, **fields):
     keychain = Fake()
-    helper["handle"](keychain, dict(op=op, service="s", account="ns/A", to="ns/A", **fields))
+    helper["handle"](keychain, dict(op=op, service="s", account="ns/A", to="ns/A", id=found[created].hex(), **fields))
     return keychain.changes
 
 def granted(marks):
@@ -193,29 +226,104 @@ def get(marks):
 for op in ("grant", "revoke"):
     print(granted(change(op)[helper["MARKS"]]))
 print(helper["MARKS"] in change("edit", details={}, program_access=True))
-print(get(b'{"program_access":true}'), get(b'{"program_access":false}'))
+print(get(b'{"program_access":true}'), get(b'{"program_access":false}'), get(b'{"ask_before_use":true}'))
 print(granted('{"program_access":true}'))
 for marks in sys.argv[1:]:
     print(granted(bytes.fromhex(marks)))
-found.clear()
-found.update({"kSecAttrAccount": "ns/A", "kSecAttrDescription": "ssh", "kSecValueData": b"v"})
-print(helper["handle"](Fake(), dict(op="read", service="s", accounts=["ns/A"]))[1])`
+found.update({"kSecAttrAccount": "ns/A", "kSecAttrDescription": "ssh", "kSecValueData": b"v", helper["MARKS"]: b"{}"})
+print(helper["handle"](Fake(), dict(op="read", service="s", accounts=["ns/A"]))[1])
+
+def use(op, marks, **fields):
+    found[helper["MARKS"]] = marks
+    if op in helper["MARK_OPERATIONS"]:
+        return change(op)[helper["MARKS"]].decode()
+    return helper["handle"](Fake(), dict(op=op, service="s", account="ns/A", accounts=["ns/A"], **fields))[1]
+
+print(use("ask_on", b'{"program_access":true,"other":1}'))
+print(use("revoke", b'{"ask_before_use":true}'))
+print(use("ask_off", b'[true]'))
+asks = b'{"program_access":true,"ask_before_use":true}'
+for op in ("get", "read"):
+    prompt = use(op, asks)
+    assert set(prompt) == {"unconfirmed"}
+    confirmed = prompt["unconfirmed"]
+    assert set(confirmed) == {"ns/A"} and confirmed["ns/A"]
+    for invalid in (True, "ns/A", ["ns/A"], {"ns/B": None}):
+        assert use(op, asks, confirmed=invalid) == prompt
+    expected = {"value": "dg=="} if op == "get" else {"values": {"ns/A": {"value": "dg==", "kind": "ssh"}}}
+    for answer in (confirmed, {"ns/A": None}):
+        assert use(op, asks, confirmed=answer) == expected
+    for date in (created, modified):
+        found[date] += 0.125
+        fresh = use(op, asks, confirmed=confirmed)
+        assert set(fresh) == {"unconfirmed"} and fresh != prompt
+        found[date] -= 0.125
+assert Fake().item(found)["ask_before_use"]
+
+class Replaced(Fake):
+    def update(self, query, changes):
+        if query.get(created) == found[created] and query.get(modified) == found[modified]:
+            return -25300
+        return super().update(query, changes)
+for keychain, identity in ((Fake(), "previous"), (Replaced(), Fake().item(found)["id"])):
+    try:
+        helper["handle"](keychain, dict(op="ask_off", service="s", account="ns/A", id=identity))
+    except helper["Changed"]:
+        assert not hasattr(keychain, "changes")
+    else:
+        raise AssertionError("gave the replacement the old grant")
+
+class Missing(Fake):
+    def match(self, query, result): return -25300
+missing = Missing()
+print(helper["handle"](missing, dict(op="ask_on", service="s", account="ns/A")), hasattr(missing, "changes"))
+
+# The window starts asking just as the service revokes access. Hold the
+# first write long enough for an unlocked second writer to read stale flags.
+import threading
+writing = threading.Event()
+revoked = threading.Event()
+class Shared(Fake):
+    def update(self, query, changes):
+        if not writing.is_set():
+            writing.set()
+            revoked.wait(0.25)
+        found.update(changes)
+        return 0
+def set_flag(op):
+    helper["handle"](Shared(), dict(op=op, service="s", account="ns/A", id=found[created].hex()))
+found[helper["MARKS"]] = b'{"program_access":true}'
+window = threading.Thread(target=set_flag, args=("ask_on",))
+window.start()
+assert writing.wait(2)
+set_flag("revoke")
+revoked.set()
+window.join()
+assert helper["json"].loads(found[helper["MARKS"]]) == {"program_access":False, "ask_before_use":True}`
 	marks := []string{`{"program_access":true}`, `{"program_access":true,"other":1}`, `{"program_access":false}`, `{"program_access":"true"}`, `{}`, `[true]`, `true`, `{"program_access":tru`, "\xff", ""}
 	args := []string{"-I", "-S", "-c", script}
 	for _, m := range marks {
 		args = append(args, hex.EncodeToString([]byte(m)))
 	}
 	cmd := exec.Command(Interpreter, args...)
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
 	cmd.Stdin = strings.NewReader(helperSource)
 	output, err := cmd.Output()
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Granted, revoked, untouched by an edit that names it, a value only
-	// with it, not granted by a string, the marks above in order, then a
-	// read.
-	if want := "True\nFalse\nFalse\ndg== None\nFalse\nTrue\nTrue\n" + strings.Repeat("False\n", len(marks)-2) + "{'values': {'ns/A': {'value': 'dg==', 'kind': 'ssh'}}}\n"; string(output) != want {
-		t.Fatalf("program access read as\n%s", output)
+	// with it, which an item that asks is refused for before it asks, not
+	// granted by a string, the marks above in order, then a read. Then each
+	// mark written beside the other members and a missing item.
+	read := "{'values': {'ns/A': {'value': 'dg==', 'kind': 'ssh'}}}"
+	want := "True\nFalse\nFalse\ndg== None None\nFalse\nTrue\nTrue\n" + strings.Repeat("False\n", len(marks)-2) + read + "\n" +
+		`{"program_access": true, "other": 1, "ask_before_use": true}` + "\n" +
+		`{"ask_before_use": true, "program_access": false}` + "\n" +
+		`{"ask_before_use": false}` + "\n" +
+		"(-25300, {}) False\n"
+	if string(output) != want {
+		t.Fatalf("the helper printed\n%s\nwant\n%s", output, want)
 	}
 }
 
@@ -230,6 +338,7 @@ func TestHelperFailures(t *testing.T) {
 		{"host rejected", `echo '{"error": {"stage": "host", "message": "synthetic host refusal"}}'; exit 1`, "update", store.KindPrerequisite},
 		{"write without result", `echo '{"ready": true}'; kill -9 $$`, "update", store.KindUncertain},
 		{"edit without result", `echo '{"ready": true}'; kill -9 $$`, "edit", store.KindUncertain},
+		{"changed entry", `echo '{"ready": true}'; echo '{"error": {"stage": "conflict"}}'`, "grant", store.KindConflict},
 		{"grant without result", `echo '{"ready": true}'; kill -9 $$`, "grant", store.KindUncertain},
 		{"read without result", `echo '{"ready": true}'; kill -9 $$`, "read", store.KindKeychain},
 		{"duplicate", `echo '{"ready": true}'; echo '{"error": {"stage": "keychain", "os_status": -25299}}'`, "update", store.KindExists},

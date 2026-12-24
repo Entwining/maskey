@@ -38,12 +38,17 @@ func TestRecordFields(t *testing.T) {
 	}{
 		{Record{Op: "get", Entry: "ns/A", Result: "not_granted"}, nil},
 		{Record{Op: "read", Entry: "ns/A", Result: "ok"}, []string{"via"}},
+		// Of an entry that asks before use, which the owner allowed.
+		{Record{Op: "read", Entry: "ns/A", Result: "ok", Auth: "window"}, []string{"auth", "via"}},
+		{Record{Op: "get", Entry: "ns/A", Result: "ok", Auth: "reused"}, []string{"auth"}},
 		{Record{Op: "add", Entry: "ns/A", Result: "ok"}, nil},
 		{Record{Op: "update", Entry: "ns/A", Result: "uncertain"}, nil},
 		{Record{Op: "edit", Entry: "ns/A", To: "ns/B", Result: "ok"}, []string{"to"}},
 		{Record{Op: "delete", Entry: "ns/B", Result: "not_found"}, nil},
 		{Record{Op: "grant", Entry: "ns/B", Result: "ok"}, []string{"auth"}},
 		{Record{Op: "revoke", Entry: "ns/B", Result: "cancelled"}, nil},
+		{Record{Op: "ask_on", Entry: "ns/B", Result: "ok"}, []string{"auth"}},
+		{Record{Op: "ask_off", Entry: "ns/B", Result: "ok"}, []string{"auth"}},
 	} {
 		l := testLog(t, &now)
 		l.Record(ctx, test.record)

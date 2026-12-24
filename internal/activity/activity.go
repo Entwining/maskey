@@ -28,7 +28,8 @@ const Version = 1
 type Record struct {
 	V    int    `json:"v"`
 	Time string `json:"time"`
-	// Op is get, read, add, update, edit, delete, grant, or revoke.
+	// Op is get, read, add, update, edit, delete, grant, revoke, ask_on, or
+	// ask_off.
 	Op string `json:"op"`
 	// Entry is the <namespace>/<NAME> operated on; for an edit that renames
 	// it, the reference before, and To the reference after.
@@ -41,8 +42,10 @@ type Record struct {
 	Result string `json:"result"`
 	// Via is what a read was for: run, env, reveal, copy, or edit.
 	Via string `json:"via,omitempty"`
-	// Auth is how the owner approved a grant or revoke that succeeded:
-	// dialog or reused.
+	// Auth is how the owner approved a grant, revoke, ask_on, or ask_off
+	// that succeeded: dialog or reused. For a read or get of an entry that
+	// asks before use, it is how they allowed that: window, or reused for
+	// an answer they had kept.
 	Auth   string `json:"auth,omitempty"`
 	Caller Caller `json:"caller"`
 }
@@ -91,8 +94,8 @@ func ViaOf(ctx context.Context) string {
 	return via
 }
 
-// WithAuth tags the grants and revokes made with ctx with how the owner
-// approved them.
+// WithAuth tags the changes made with ctx that the owner approved with how
+// they approved them.
 func WithAuth(ctx context.Context, auth string) context.Context {
 	return context.WithValue(ctx, authKey, auth)
 }
@@ -197,8 +200,13 @@ func (l *Log) OnFailure(warn func(error)) {
 func (l *Log) Record(ctx context.Context, records ...Record) {
 	now := l.now().UTC()
 	caller := CallerOf(ctx)
-	if caller.Chain == nil {
-		caller.Chain = []string{}
+	caller.Exe = logged(caller.Exe)
+	chain := caller.Chain
+	caller.Chain = make([]string, 0, len(chain))
+	for _, path := range chain {
+		if path != "" {
+			caller.Chain = append(caller.Chain, logged(path))
+		}
 	}
 	for _, r := range records {
 		r.V, r.Time, r.Caller = Version, now.Format(timeLayout), caller
@@ -206,8 +214,11 @@ func (l *Log) Record(ctx context.Context, records ...Record) {
 		if r.Op == "read" {
 			r.Via = ViaOf(ctx)
 		}
-		if (r.Op == "grant" || r.Op == "revoke") && r.Result == "ok" {
-			r.Auth = AuthOf(ctx)
+		switch r.Op {
+		case "grant", "revoke", "ask_on", "ask_off":
+			if r.Result == "ok" {
+				r.Auth = AuthOf(ctx)
+			}
 		}
 		if err := l.append(now, r); err != nil {
 			if report, ok := ctx.Value(failureKey).(func(error)); ok {

@@ -163,10 +163,10 @@ func (g *gui) closeForm() {
 
 // write is a store write the window runs; one runs at a time.
 type write struct {
-	action   writeAction
-	entry    entryID
-	form     int  // the form a submit writes
-	accessTo bool // the program access an access write sets
+	action writeAction
+	entry  entryID
+	form   int  // the form a submit writes
+	to     bool // the state an access or ask write sets
 }
 
 type writeAction int
@@ -175,6 +175,7 @@ const (
 	submitWrite writeAction = iota
 	deleteWrite
 	accessWrite
+	askWrite
 )
 
 // exit is how the window goes once its writes finish: closing it, or
@@ -474,27 +475,35 @@ func (g *gui) delete(id entryID) {
 	})
 }
 
-// changeAccess grants or revokes id's program access once the owner
-// approves. The switch shows the change while it runs and the stored state
-// again if the owner declines or the write fails.
-func (g *gui) changeAccess(id entryID, granted bool) {
-	setAccess, shown := g.open(id.store).setAccess, g.listed[id.store]
-	g.startWrite(&write{action: accessWrite, entry: id, accessTo: granted}, func() func() {
-		err := setAccess(g.ctx, id.ref, granted)
+// changeSetting sets id's program access, or with askWrite whether it asks
+// before use, once the owner approves. The switch shows the change while it
+// runs and the stored state again if the owner declines or the write fails.
+func (g *gui) changeSetting(id entryID, action writeAction, on bool) {
+	opened, shown := g.open(id.store), g.listed[id.store]
+	tag := shown.attributes[id.ref].WindowTag()
+	set, verb := opened.setAccess, "Change Program Access for"
+	if action == askWrite {
+		set, verb = opened.setAsk, "Change Ask Before Use for"
+	}
+	g.startWrite(&write{action: action, entry: id, to: on}, func() func() {
+		err := set(store.WithSelection(g.ctx, tag), id.ref, on)
 		return func() {
 			switch {
 			case err == nil:
-				// What the window shows of the store since may be another
-				// connection's, which the change was not made to.
-				if s := g.listed[id.store]; s != nil && s == shown {
+				// A refresh may have replaced the connection or the entry.
+				if s := g.listed[id.store]; s == shown && s.attributes[id.ref].WindowTag() == tag {
 					attributes := s.attributes[id.ref]
-					attributes.ProgramAccess = granted
+					if action == askWrite {
+						attributes.AskBeforeUse = on
+					} else {
+						attributes.ProgramAccess = on
+					}
 					s.attributes[id.ref] = attributes
 				}
 				g.refresh()
 			case store.IsKind(err, store.KindCancelled):
 			default:
-				g.writeFailed(false, "Change Program Access for", "Changed", id, err)
+				g.writeFailed(false, verb, "Changed", id, err)
 			}
 		}
 	})

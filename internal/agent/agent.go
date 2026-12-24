@@ -14,10 +14,10 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Entwining/maskey/internal/activity"
 	"github.com/Entwining/maskey/internal/keychain"
-	"github.com/Entwining/maskey/internal/owner"
 	"github.com/Entwining/maskey/internal/store"
 	"github.com/Entwining/maskey/internal/stores"
 )
@@ -46,106 +46,6 @@ const launchdThrottle = 10 * time.Second
 // every ad hoc signed build changes, so launchd refuses the new build's
 // first start and starts it again launchdThrottle later.
 const restartWait = launchdThrottle + 5*time.Second
-
-type request struct {
-	Op string `json:"op"`
-	// Store names the store the operation is for, or is "" for iCloud
-	// Keychain.
-	Store string `json:"store,omitempty"`
-	// Target is what the client resolved a remote store's name to; see
-	// stores.Connection.Target. It can only make the service refuse.
-	Target   string         `json:"target,omitempty"`
-	Account  string         `json:"account,omitempty"`
-	To       string         `json:"to,omitempty"`
-	Accounts []string       `json:"accounts,omitempty"`
-	Value    []byte         `json:"value,omitempty"`
-	Details  *store.Details `json:"details,omitempty"`
-	// Via is what a read is for: run or env, or from the window reveal,
-	// copy, or edit.
-	Via string `json:"via,omitempty"`
-	// Window says the client is Maskey's window, acting for the person using
-	// it. Peers are the same executable, so the service takes its word.
-	Window bool `json:"window,omitempty"`
-	// Replacing says an update follows an add that finds the entry, so
-	// that the add is not recorded as a failure.
-	Replacing bool `json:"replacing,omitempty"`
-	// Saved says a listing is answered from the store's saved copy; see
-	// store.WithSaved.
-	Saved bool `json:"saved,omitempty"`
-	// Connection is the store that store_add adds.
-	Connection *stores.Addition `json:"connection,omitempty"`
-}
-
-// writes reports whether a lost answer to r leaves something to check.
-func (r request) writes() bool { return r.Op != "stores" && keychain.Writes(r.Op) }
-
-// remote reports whether r is for a store other than iCloud Keychain.
-func (r request) remote() bool { return r.Store != "" && r.Store != stores.ICloud }
-
-// readPurpose reports whether the service performs a read for r.Via: mk
-// run's, or mk env's and mk set --from's. Only the window reveals, copies, or edits a
-// value, and it reads iCloud Keychain itself.
-func (r request) readPurpose() bool {
-	switch r.Via {
-	case "", "run", "env":
-		return true
-	case "reveal", "copy", "edit":
-		return r.Window && r.remote()
-	}
-	return false
-}
-
-func (r request) changesAccess() bool { return r.Op == "grant" || r.Op == "revoke" }
-
-// changesStores reports whether r changes this Mac's stores, not an entry.
-func (r request) changesStores() bool {
-	switch r.Op {
-	case "store_add", "store_token", OpRemoveStore, OpDefaultStore, OpSyncStore:
-		return true
-	}
-	return false
-}
-
-// timeout bounds r from its sending to its response.
-func (r request) timeout() time.Duration {
-	if r.changesAccess() {
-		return owner.DialogWait + requestTimeout
-	}
-	return requestTimeout
-}
-
-type response struct {
-	OK      bool                    `json:"ok"`
-	Items   []store.Item            `json:"items,omitempty"`
-	Value   []byte                  `json:"value,omitempty"`
-	Values  map[string]store.Stored `json:"values,omitempty"`
-	Changes []store.AccessChange    `json:"changes,omitempty"`
-	Auth    string                  `json:"auth,omitempty"`
-	// Connection is the store that store_add added, and Config this Mac's
-	// stores.
-	Connection *stores.Connection `json:"connection,omitempty"`
-	Config     *stores.Config     `json:"config,omitempty"`
-	Error      *store.Error       `json:"error,omitempty"`
-	// MissingStore distinguishes sync of a missing local store from sync
-	// of a Bitwarden project the machine account cannot see.
-	MissingStore bool `json:"missing_store,omitempty"`
-	// Warning is the service's failure to record the request, which names
-	// files, never a value.
-	Warning string `json:"warning,omitempty"`
-	// reached holds once the service received the request, whose outcome
-	// it records, also when its answer is lost.
-	reached bool
-}
-
-// withdrawal is the frame a client sends after a grant or revoke to withdraw
-// it; the service answers whether the owner had approved it.
-type withdrawal struct {
-	Cancel bool `json:"cancel"`
-}
-
-// hello is the service's first message, sent only after it authenticates the
-// client: a connection that ends before it has not received the request.
-type hello struct{}
 
 // ServiceArg is the one argument the service's job starts Maskey with.
 const ServiceArg = "--service"
@@ -234,8 +134,9 @@ func NewRemote(connection stores.Connection, recorder activity.Recorder, failed 
 
 // NewWindowRemote returns the client of the remote store connection for
 // Maskey's window: the service records its requests as the window's, asks
-// the owner to approve its changes to program access apart from mk's, and
-// reads values for it to reveal, copy, or edit.
+// the owner to approve its changes to program access apart from mk's,
+// changes for it alone whether an entry asks before use, and reads values
+// for it to reveal, copy, or edit.
 func NewWindowRemote(connection stores.Connection, recorder activity.Recorder, failed func(error), recordable bool) *Client {
 	c := NewRemote(connection, recorder, failed, recordable)
 	c.window = true
@@ -246,17 +147,19 @@ func NewWindowRemote(connection stores.Connection, recorder activity.Recorder, f
 // record it, in the service, which records it from outside the sandbox. It
 // tries the other side only when the first answers unavailable, which means
 // the operation reached no entry: once a write is sent, a lost answer is
-// uncertain, and a repeat on the other side could write twice.
+// uncertain, and a repeat on the other side could write twice. A read of
+// entries that ask before use is the service's too, which asks the owner.
 func (c *Client) perform(ctx context.Context, req request, direct func(context.Context) (response, error)) (response, error) {
 	if c.direct == nil {
 		return c.served(ctx, req)
 	}
-	if (c.recordable || !keychain.Records(req.Op)) && !c.directUnavailable.Load() {
+	here := !c.directUnavailable.Load()
+	if here && (c.recordable || !keychain.Records(req.Op)) {
 		r, err := direct(store.WithFallback(ctx))
-		if !store.IsKind(err, store.KindUnavailable) {
+		if !c.elsewhere(err) {
 			return r, err
 		}
-		c.directUnavailable.Store(true)
+		here = false
 	}
 	serviceErr := c.serviceUnavailable.Load()
 	// reached holds when the service received req and records how it
@@ -273,21 +176,31 @@ func (c *Client) perform(ctx context.Context, req request, direct func(context.C
 		reached = r.reached
 		c.serviceUnavailable.Store(serviceErr)
 	}
-	if !c.directUnavailable.Load() {
+	if here {
 		// Only an operation this process cannot record gets here, so the
 		// warning that it was not recorded names the service's failure as
 		// the cause.
 		r, err := direct(activity.WithFailureReport(ctx, func(err error) { c.failed(fmt.Errorf("%w (%w)", err, serviceErr)) }))
-		if !store.IsKind(err, store.KindUnavailable) {
+		if !c.elsewhere(err) {
 			return r, err
 		}
-		c.directUnavailable.Store(true)
 	}
 	// Neither side is reachable; the service's reason is the one to act on.
 	if !reached {
 		c.unperformed(ctx, req, serviceErr)
 	}
 	return response{}, serviceErr
+}
+
+// elsewhere reports whether err leaves an operation this process tried to
+// the service: the Keychain is unavailable here, which later calls remember,
+// or the entries ask before use.
+func (c *Client) elsewhere(err error) bool {
+	if store.IsKind(err, store.KindUnavailable) {
+		c.directUnavailable.Store(true)
+		return true
+	}
+	return errors.As(err, new(*store.Unconfirmed))
 }
 
 // served has the service perform req, which nothing else can.
@@ -377,6 +290,23 @@ func (c *Client) ChangeProgramAccess(ctx context.Context, refs []store.Ref, gran
 	return r.Changes, r.Auth, err
 }
 
+// SetAskBeforeUse refuses, as SetProgramAccess does: only ChangeAsk asks
+// the owner.
+func (c *Client) SetAskBeforeUse(context.Context, string, string, bool) error {
+	return &store.Error{Kind: store.KindInvalid, Message: "asking before use changes only with the owner's approval"}
+}
+
+// ChangeAsk makes ref ask before use, or stop asking, through the Maskey
+// service, which performs it only for Maskey's window.
+func (c *Client) ChangeAsk(ctx context.Context, ref store.Ref, on bool) error {
+	req := request{Op: "ask_off", Account: ref.String()}
+	if on {
+		req.Op = "ask_on"
+	}
+	_, err := c.served(ctx, req)
+	return err
+}
+
 func (c *Client) Delete(ctx context.Context, account string) error {
 	_, err := c.perform(ctx, request{Op: "delete", Account: account}, func(ctx context.Context) (response, error) {
 		return response{}, c.direct.Delete(ctx, account)
@@ -440,6 +370,24 @@ func (c *Client) remote(ctx context.Context, req request) (response, error) {
 		req.Store, req.Target = c.store, c.target
 	}
 	req.Window = c.window
+	if req.Window && req.needsApproval() {
+		req.Tag, _ = store.Selection(ctx)
+	}
+	if req.readsValues() {
+		req.Command = os.Args[1:]
+		req.Dir, _ = os.Getwd()
+		// JSON would silently replace invalid bytes in different commands
+		// or paths with the same character.
+		if !utf8.ValidString(req.Dir) {
+			req.Dir = ""
+		}
+		for _, arg := range req.Command {
+			if !utf8.ValidString(arg) {
+				req.Command = nil
+				break
+			}
+		}
+	}
 	if c.pathErr != nil {
 		return response{}, unavailable()
 	}
@@ -504,7 +452,7 @@ func unavailable() error {
 }
 
 func connectionError(ctx context.Context, req request, sent bool) error {
-	if sent && req.changesAccess() {
+	if sent && req.needsApproval() {
 		return &store.Error{Kind: store.KindUncertain, Message: "the Maskey service connection ended after the change was sent; it may be incomplete or still running"}
 	}
 	if sent && req.changesStores() {
@@ -521,8 +469,8 @@ func connectionError(ctx context.Context, req request, sent bool) error {
 
 // exchange starts only after peer authentication, and sends the request only
 // after the service's hello. Once a write is sent, only the service knows
-// whether it happened, so a cancellation waits for its answer; for a grant
-// or revoke, it first withdraws the change if the owner has not approved it.
+// whether it happened, so a cancellation waits for its answer; for a change
+// the owner approves, it first withdraws the change if the owner has not.
 func exchange(ctx context.Context, conn net.Conn, req request) (response, error) {
 	deadline := time.Now().Add(req.timeout())
 	if err := conn.SetDeadline(deadline); err != nil {
@@ -540,7 +488,7 @@ func exchange(ctx context.Context, conn net.Conn, req request) (response, error)
 	}
 	if !req.writes() {
 		defer context.AfterFunc(ctx, func() { conn.Close() })()
-	} else if req.changesAccess() {
+	} else if req.needsApproval() {
 		defer context.AfterFunc(ctx, func() {
 			if answer := time.Now().Add(requestTimeout); answer.Before(deadline) {
 				_ = conn.SetDeadline(answer)
@@ -549,8 +497,15 @@ func exchange(ctx context.Context, conn net.Conn, req request) (response, error)
 		})()
 	}
 	var result response
-	if err := decoder.Decode(&result); err != nil {
-		return response{reached: true}, connectionError(ctx, req, true)
+	for {
+		result = response{}
+		if err := decoder.Decode(&result); err != nil {
+			return response{reached: true}, connectionError(ctx, req, true)
+		}
+		if !result.Asking {
+			break
+		}
+		_ = conn.SetDeadline(time.Now().Add(askingTimeout))
 	}
 	result.reached = true
 	if result.Error != nil {
