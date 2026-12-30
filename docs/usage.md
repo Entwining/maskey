@@ -84,7 +84,21 @@ Every write saves the file's previous bytes under `~/Library/Caches/io.github.en
 
 `mk set --from <file> <namespace>/<NAME>` stores a value an env file holds and leaves an entry that already holds it unchanged. An entry with another value is replaced only after you confirm on a terminal or pass `--yes`.
 
-`mk env resolve <file>` settles a merge or rebase conflict in an env file key by key from Git's stages. Stage 2 is HEAD in a merge and the branch being rebased onto in a rebase; stage 3 is the other side. When both changed a key, choose with `--take <KEY>=2` or `--take <KEY>=3`, then `git add` the file.
+`mk env resolve <file>` settles a merge or rebase conflict in an env file key by key from Git's stages. Stage 2 is HEAD in a merge and the branch being rebased onto in a rebase; stage 3 is the other side. When both changed a key, choose with `--take <KEY>=2` or `--take <KEY>=3`, then `git add` the file. It takes no YAML; `mk env diff :2:<path> :3:<path>` shows which keys the two sides hold differently.
+
+### YAML files
+
+A file named `.yaml` or `.yml`, such as a deployment's `env.dev.yaml`, works with `list`, `diff`, `set --value`, `unset`, `undo`, and `clean`, as the source of `--from`, and with `mk run --mask-env`:
+
+```sh
+mk env list deploy/env/env.dev.yaml
+mk env set deploy/env/env.dev.yaml app.env.OAUTH_CLIENT_ID --value example-client
+mk env diff deploy/env/env.dev.yaml deploy/env/env.stg.yaml
+```
+
+In YAML, `mk` works on settings: a key of a mapping that holds text, a number, or a boolean. Its name is the dotted path `mk env list` prints. The last name alone, such as `OAUTH_CLIENT_ID`, is enough while all of the file's values lie in one mapping. A new key goes after the last value of its mapping, as text, so `true` and `120` get quotes. Replacing a value keeps its quotes, or leaves an unquoted boolean or short number unquoted.
+
+The rest of the document is not `mk`'s to change: it refuses an edit after which any other key would read differently, such as one that shares the value through an anchor, and never puts text where a list or a map is. It adds a key only beside others, so it creates no file and no mapping. It lists the keys of a file SOPS encrypted and does nothing else with it, and it does not read YAML of several documents or with a key twice in one mapping. Use `yq` or an editor for those, and for lists such as Kubernetes' `env: [{name, value}]`.
 
 ## Program access
 

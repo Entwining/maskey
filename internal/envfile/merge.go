@@ -37,7 +37,7 @@ func Diff(from, to *File) Changes {
 			d.Change = "added"
 		case !inTo:
 			d.Change = "removed"
-		case !bytes.Equal(a.Value, b.Value):
+		case !bytes.Equal(a.Value, b.Value) || a.tag != b.tag:
 			d.Change = "changed"
 			if !slices.EqualFunc(from.shape(key), to.shape(key), bytes.Equal) {
 				c.OtherLinesDiffer = true
@@ -252,8 +252,11 @@ func (f *File) rest() []byte {
 	var out []byte
 	pos := 0
 	for _, a := range f.assignments {
-		out = append(out, f.src[pos:a.start]...)
-		pos = a.end
+		// YAML keys in braces share a line.
+		if a.start >= pos {
+			out = append(out, f.src[pos:a.start]...)
+			pos = a.end
+		}
 	}
 	return append(out, f.src[pos:]...)
 }

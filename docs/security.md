@@ -12,7 +12,7 @@ When changing a switch, Maskey checks the iCloud item's creation date against th
 
 ## Env files
 
-A value `mk env set` writes into an env file is plaintext on disk, which any program that can read the file can obtain. Git ignoring the file only keeps it out of commits. Backups of the file's previous bytes are plaintext too, kept under `~/Library/Caches/io.github.entwining.maskey/env` until `mk env clean` removes them or a later `mk env` write, undo, or clean finds them older than 7 days. `mk run --mask-env` masks what the file held when the command started, except values shorter than 8 bytes and URLs that are only a scheme, host, and port; like all masking, it misses encoded values. `mk env list` shows a URL's scheme, host, and port.
+A value `mk env set` writes into an env file is plaintext on disk, which any program that can read the file can obtain. Git ignoring the file only keeps it out of commits. Backups of the file's previous bytes are plaintext too, kept under `~/Library/Caches/io.github.entwining.maskey/env` until `mk env clean` removes them or a later `mk env` write, undo, or clean finds them older than 7 days. `mk run --mask-env` masks what the file held when the command started, except values shorter than 8 bytes and URLs that are only a scheme, host, and port; like all masking, it misses encoded values. The command does not start for a YAML file that `mk` does not read or that SOPS encrypted, since its values would not all be masked. `mk env list` shows a URL's scheme, host, and port.
 
 ## Bitwarden stores
 

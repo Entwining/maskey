@@ -73,6 +73,9 @@ restores the file with its markers.`,
 			if err != nil {
 				return err
 			}
+			if err := dotenvOnly(file, "resolve", "mk env diff :2:./<file> :3:./<file> shows the keys that differ between the two sides; settle the conflict by hand with the owner"); err != nil {
+				return err
+			}
 			stages, err := conflictStages(ctx, real)
 			if err != nil {
 				return err

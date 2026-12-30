@@ -19,7 +19,8 @@ func envCommand(env *Env) *cobra.Command {
 		Use:        "env <command>",
 		SuggestFor: []string{"dotenv", "envfile"},
 		Short:      "Read and edit env files without showing their values",
-		Long: `Read and edit env files, such as .env.local, in mk's own process.
+		Long: `Read and edit env files, such as .env.local or a deployment's
+env.dev.yaml, in mk's own process.
 
   1. Values stay out of stdout, stderr, JSON, errors, and the activity
      record, and out of command lines except with --value.
@@ -34,6 +35,10 @@ Every write saves the file's previous bytes in
 days.
 mk env undo <file> restores them; run mk env clean <file> once the change
 is verified.
+
+A file named .yaml or .yml is YAML. Its key is the dotted path mk env list
+prints, such as app.env.API_ORIGIN; API_ORIGIN alone is enough while all of
+the file's values lie in one mapping.
 
 A <source> is a file, or <rev>:<path> from Git when no file has that name:
 HEAD:.env.dev, :.env.dev for the index, :2:.env.dev for a stage of a
@@ -78,6 +83,10 @@ var problemText = map[envfile.ProblemKind]string{
 	envfile.Unterminated:   "quote that never closes or that loaders close on different lines; nothing after it is read",
 	envfile.ConflictMarker: "Git conflict marker",
 	envfile.ByteOrderMark:  "byte order mark",
+
+	envfile.InvalidYAML:     "not valid YAML, or a key again in one mapping",
+	envfile.UnsupportedYAML: "YAML of several documents or without a mapping at the top, which mk does not read",
+	envfile.EncryptedYAML:   "encrypted with SOPS, so mk only lists the keys",
 }
 
 func envListCommand(env *Env) *cobra.Command {
@@ -92,10 +101,14 @@ is outside any repository, a Git revision, or missing. Lines that are not
 assignments are listed by number. Without a source, mk lists the files
 named .env or .env.* in the current directory.
 
+In YAML, a key can also hold a list or an empty map. Of a file SOPS
+encrypted, mk lists the keys and does nothing else.
+
 The origin is left out when the value could put part of a password in the
 host, or when loaders would read different hosts.`,
 		Example: `  mk env list .env .env.local
-  mk env list --json HEAD:.env.dev`,
+  mk env list --json HEAD:.env.dev
+  mk env list deploy/env/env.dev.yaml`,
 		DisableFlagsInUseLine: true,
 		Args:                  cobra.ArbitraryArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -195,7 +208,7 @@ func facts(src source, status string) fileFacts {
 	if src.missing {
 		return facts
 	}
-	f := envfile.Parse(src.data)
+	f := src.parse()
 	index := map[string]int{}
 	for _, a := range f.Assignments() {
 		i, ok := index[a.Key]
@@ -207,9 +220,13 @@ func facts(src source, status string) fileFacts {
 		// The last assignment is the one loaders apply.
 		k := &facts.Keys[i]
 		k.Lines = append(k.Lines, a.Line)
-		k.State = "set"
-		if len(a.Value) == 0 {
+		switch {
+		case a.Holds != "":
+			k.State = a.Holds
+		case len(a.Value) == 0:
 			k.State = "empty"
+		default:
+			k.State = "set"
 		}
 		k.Origin, _ = envfile.Origin(a)
 	}
@@ -237,11 +254,13 @@ mk env diff [--json] <source> <source>`},
 one file, compare HEAD's version of it with the file; with two sources,
 compare the first with the second. A key is added, removed, or changed.
 other lines differ means comments, blank lines, the way a value is written,
-or assignments a later one overrides changed too. Differences do not
-change the exit status.`,
+or assignments a later one overrides changed too. In YAML, true and 'true'
+differ, since templates tell them apart. Differences do not change the exit
+status.`,
 		Example: `  mk env diff .env.dev
   mk env diff .env ../api/.env
-  mk env diff HEAD~1:.env.dev .env.dev`,
+  mk env diff HEAD~1:.env.dev .env.dev
+  mk env diff env.dev.yaml env.stg.yaml`,
 		Args: countArgs("diff takes one file or two sources", 1, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			ctx := cmd.Context()
@@ -262,8 +281,11 @@ change the exit status.`,
 					return err
 				}
 			}
-			files := [2]*envfile.File{envfile.Parse(from.data), envfile.Parse(to.data)}
+			var files [2]*envfile.File
 			for i, src := range []source{from, to} {
+				if files[i], err = src.readable(); err != nil {
+					return err
+				}
 				if files[i].Editable() != nil {
 					return envError(store.KindInvalid, "a source has an unclosed or ambiguous quote, or Git conflict markers, so mk cannot tell its keys apart",
 						"mk env list "+shellQuote(src.label)+" shows the line; for a conflict, mk env resolve settles it from Git's stages")

@@ -7,6 +7,8 @@
 - The setting syncs with the entry: through iCloud Keychain, or as part of a Bitwarden secret's key, `<namespace>/<NAME>#<kind>+ask`. Update Maskey on every Mac before turning it on. An earlier version does not ask for an iCloud entry and clears the setting when it changes that entry's Program access. It does not list a Bitwarden entry that asks, and creating that name again from it leaves two secrets for one entry, which fail with `conflict` until you give the secrets distinct names in Bitwarden.
 - Bitwarden Program access now syncs with each entry. Update every Mac first, then grant access once to each entry that still needs `mk get`. Old local grants no longer apply in this version. A grant adds `+access` to the Bitwarden key. Tools that look up the exact key must account for the rename. Maskey references and Bitwarden secret IDs stay the same.
 - Using an entry that asks requires the Maskey service, which shows the window; without the service the command fails with `unavailable`.
+- `mk env` reads and edits YAML files, such as a deployment's `env.dev.yaml`, without showing a value. `list`, `diff`, `set --value`, `unset`, `undo`, and `clean` take a file named `.yaml` or `.yml`, as do `mk run --mask-env` and the `--from` of `mk env set` and `mk set`. A key is its dotted path, such as `app.env.CLIENT_ID`, or its last name alone while all of the file's values lie in one mapping. An edit changes only that key's lines and keeps the rest of the file as it was. Before, `mk env set` added a `KEY=value` line to a YAML file, which broke it, and reported success.
+- `mk env set` refuses a file with lines of which none is `KEY=value`, such as JSON or a template, instead of adding one.
 
 ## 0.0.16
 

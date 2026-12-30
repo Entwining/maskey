@@ -7,6 +7,8 @@ import (
 	"bytes"
 	"slices"
 	"strings"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // Assignment is one KEY=value statement.
@@ -21,6 +23,10 @@ type Assignment struct {
 	Alternates [][]byte
 	Quote      byte
 	Export     bool
+	// Holds is what a YAML key holds when that is not a scalar.
+	Holds string
+	// tag is the YAML tag of a value that is not text.
+	tag string
 
 	// start and end delimit the statement's lines, line endings included;
 	// valueStart and valueEnd the value as written, quotes included, without
@@ -63,6 +69,8 @@ type File struct {
 	loose bool
 	// index holds the positions in assignments of each key's assignments.
 	index map[string][]int
+	// yaml is the document of a YAML file.
+	yaml *yaml.Node
 }
 
 var bom = []byte("\xef\xbb\xbf")

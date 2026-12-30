@@ -35,9 +35,12 @@ const fileHint = "check the path and its permissions; in a sandbox, let mk read 
 // fileError is the error of a failed read or write of an env file.
 func fileError(err error) error {
 	var e *store.Error
+	var refused *envfile.Refused
 	switch {
 	case errors.As(err, &e):
 		return err
+	case errors.As(err, &refused):
+		return envError(store.KindInvalid, refused.Message, refused.Hint)
 	case errors.Is(err, fs.ErrNotExist):
 		return envError(store.KindNotFound, "the file or its directory does not exist", "check the path; mk env set creates a file but not its directory")
 	case errors.Is(err, envwrite.ErrNotRegular), errors.Is(err, syscall.EISDIR):
@@ -62,6 +65,17 @@ type source struct {
 	// does not exist.
 	revision, missing bool
 	data              []byte
+}
+
+func (s source) parse() *envfile.File { return envfile.ParseNamed(s.label, s.data) }
+
+// readable is s parsed to take values from.
+func (s source) readable() (*envfile.File, error) {
+	f := s.parse()
+	if err := f.Readable(); err != nil {
+		return nil, fileError(err)
+	}
+	return f, nil
 }
 
 // readSource reads arg: a file, or <rev>:<path> from Git when no file has
@@ -270,8 +284,29 @@ func refuseSecret(real, status string) error {
 	return nil
 }
 
-// wholeValue refuses a value of which loaders read only the first line.
+func dotenvOnly(file, command, hint string) error {
+	if envfile.IsYAML(file) {
+		return envError(store.KindInvalid, "mk env "+command+" works on dotenv files, not on YAML", hint)
+	}
+	return nil
+}
+
+func sourceKey(f *envfile.File, label, key, message, hint string) (envfile.Assignment, error) {
+	key, err := f.Resolve(key)
+	if err != nil {
+		return envfile.Assignment{}, fileError(err)
+	}
+	a, ok := f.Lookup(key)
+	if !ok {
+		return a, envError(store.KindNotFound, message, hint)
+	}
+	return a, wholeValue(a, label)
+}
+
 func wholeValue(a envfile.Assignment, from string) error {
+	if a.Holds != "" {
+		return envError(store.KindInvalid, "the source's key holds no text of its own but a "+a.Holds, "mk env list "+shellQuote(from)+" shows the keys that are set")
+	}
 	if a.Pasted() {
 		return envError(store.KindInvalid, "the source holds the key's value on several lines without quotes, so loaders read only the first",
 			"ask the owner to put the value in double quotes; mk env list "+shellQuote(from)+" shows its lines")

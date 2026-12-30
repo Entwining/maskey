@@ -22,7 +22,7 @@ For an [SSH Key entry](docs/usage.md#ssh-keys), the command gets a public key an
 
 ### Work with env files
 
-[`mk env`](docs/usage.md#env-files) lists an env file's keys, whether each is set, and the host a URL points at, and compares files or Git revisions key by key, without printing a value. `mk env set` writes one key from an entry, a generated secret, or another env file, into a file named `.env` or `.env.<suffix>` that Git ignores, after saving the previous file outside the project. For a program that loads its env files itself, `mk run --mask-env <file> -- <command>` masks their values in its output.
+[`mk env`](docs/usage.md#env-files) lists an env file's keys, whether each is set, and the host a URL points at, and compares files or Git revisions key by key, without printing a value. `mk env set` writes one key from an entry, a generated secret, or another env file, into a file named `.env` or `.env.<suffix>` that Git ignores, after saving the previous file outside the project. It also [edits YAML files](docs/usage.md#yaml-files), such as a deployment's `env.dev.yaml`, with values that are not secret. For a program that loads its env files itself, `mk run --mask-env <file> -- <command>` masks their values in its output.
 
 ### Manage entries in a window
 

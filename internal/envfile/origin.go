@@ -94,7 +94,8 @@ func validHost(s string) bool {
 // every reading of every line any loader takes for an assignment, past a
 // quote that does not close too, and the password of a URL raw and
 // percent-decoded. It leaves out values shorter than 8 bytes and bare
-// origins, which list prints anyway.
+// origins, which list prints anyway. Of a YAML file it takes every scalar
+// of every document as well.
 func Masks(f *File) [][]byte {
 	var out [][]byte
 	seen := map[string]bool{}
@@ -109,18 +110,25 @@ func Masks(f *File) [][]byte {
 		// Node removes every CR before it parses.
 		sources = append(sources, bytes.ReplaceAll(f.src, []byte("\r"), nil))
 	}
+	reading := func(r []byte) {
+		if !bareOrigin(r) {
+			add(r)
+		}
+		for _, password := range passwords(r) {
+			add(password)
+			if decoded, err := url.PathUnescape(string(password)); err == nil {
+				add([]byte(decoded))
+			}
+		}
+	}
+	if f.yaml != nil {
+		f.yamlScalars(reading)
+	}
+	// For YAML too: a block of text can hold assignments.
 	for _, src := range sources {
 		for _, a := range parse(src, true).assignments {
 			for _, r := range append([][]byte{a.Value}, a.Alternates...) {
-				if !bareOrigin(r) {
-					add(r)
-				}
-				for _, password := range passwords(r) {
-					add(password)
-					if decoded, err := url.PathUnescape(string(password)); err == nil {
-						add([]byte(decoded))
-					}
-				}
+				reading(r)
 			}
 		}
 	}
