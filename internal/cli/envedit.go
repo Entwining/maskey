@@ -72,6 +72,12 @@ writes an entry's value; an entry of kind ssh goes into no file, and one
 that asks before use waits until the owner allows the command. --from
 copies the value of KEY, or of --key, from another source.
 
+In a YAML file, a new key goes after the last value of its mapping, as
+text: true and 120 get quotes. A replaced value keeps its quotes, or stays
+an unquoted boolean or short number. mk refuses to put text where a list or
+a map is, and an edit that would change any other key, such as one that
+shares the value through an anchor.
+
 mk writes values that loaders read differently, such as one with $ or
 both kinds of quote, and warns. The result is added, replaced, or
 unchanged. mk env undo <file> restores the file as it was.`,
@@ -79,6 +85,7 @@ unchanged. mk env undo <file> restores the file as it was.`,
   mk env set .env.local SESSION_SECRET --generate 32
   mk env set .env.local API_DATABASE_URL --from ../api/.env --key DATABASE_URL
   mk env set .env.local API_ORIGIN --value https://api.example.test
+  mk env set env.dev.yaml app.env.API_ORIGIN --value https://api.example.test
   op read op://dev/stripe/key | mk env set .env.local STRIPE_KEY --stdin`,
 		Args: countArgs("set takes a file and a key", 2, 2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -87,7 +94,8 @@ unchanged. mk env undo <file> restores the file as it was.`,
 			if err := validKey(key, 2); err != nil {
 				return err
 			}
-			if strings.ContainsAny(key, ".-") {
+			isYAML := envfile.IsYAML(file)
+			if !isYAML && strings.ContainsAny(key, ".-") {
 				// Some loaders and every shell read no such name.
 				return withHint(atArgument(&store.Error{Kind: store.KindInvalid, Message: "mk env set writes only keys of the form [A-Za-z_][A-Za-z0-9_]*"}, 2),
 					"choose a name the program reads from its environment")
@@ -155,13 +163,17 @@ unchanged. mk env undo <file> restores the file as it was.`,
 			}
 			var change envfile.Change
 			changed, err := editFile(ctx, env, real, "set", !flags.Changed("value"), func(old []byte, _ bool) ([]byte, []string, error) {
-				f := envfile.Parse(old)
+				f := envfile.ParseNamed(file, old)
 				// Before --generate's check, which would report such a file unchanged.
 				if err := f.Editable(); err != nil {
 					return nil, nil, err
 				}
-				if a, ok := f.Lookup(key); ok && generate > 0 && len(a.Value) > 0 {
-					change = envfile.Change{Key: key, Action: envfile.Unchanged, Line: a.Line}
+				full, err := f.Resolve(key)
+				if err != nil {
+					return nil, nil, err
+				}
+				if a, ok := f.Lookup(full); ok && generate > 0 && len(a.Value) > 0 {
+					change = envfile.Change{Key: full, Action: envfile.Unchanged, Line: a.Line}
 					return old, nil, nil
 				}
 				if generate > 0 {
@@ -169,23 +181,27 @@ unchanged. mk env undo <file> restores the file as it was.`,
 					_, _ = rand.Read(value)
 					value = []byte(hex.EncodeToString(value))
 				}
-				out, c, err := f.Set(key, value)
+				out, c, err := f.Set(full, value)
 				if errors.Is(err, envfile.ErrNUL) {
 					return nil, nil, envError(store.KindInvalid, "the value contains a NUL byte, which no env file can hold", "check the source; "+envInput.unchanged)
 				}
-				if a, ok := envfile.Parse(out).Lookup(key); !ok || !bytes.Equal(a.Value, value) {
+				if err != nil {
+					return nil, nil, err
+				}
+				if a, ok := envfile.ParseNamed(file, out).Lookup(full); !ok || !bytes.Equal(a.Value, value) {
 					return nil, nil, envError(kindInternal, "mk could not write the value so that it reads back", "tell the owner; "+envInput.unchanged)
 				}
 				change = c
-				return out, []string{key}, nil
+				return out, []string{full}, nil
 			})
 			if err != nil {
 				return err
 			}
+			key = change.Key
 			if len(change.Others) > 0 {
 				warn(cmd, env, fmt.Sprintf("%s is also assigned on %s, which loaders override", key, lineList(change.Others)), "")
 			}
-			if _, portable, _ := envfile.Render(value); changed && !portable {
+			if _, portable, _ := envfile.Render(value); changed && !portable && !isYAML {
 				message := "the value needs escaping, which some loaders read differently"
 				if bytes.IndexByte(value, '$') >= 0 {
 					message = "the value contains variable expansion syntax, which some loaders expand"
@@ -262,11 +278,12 @@ func sourceValue(cmd *cobra.Command, arg, key, hint string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	a, ok := envfile.Parse(src.data).Lookup(key)
-	if !ok {
-		return nil, envError(store.KindNotFound, "the source assigns no such key", hint)
+	f, err := src.readable()
+	if err != nil {
+		return nil, err
 	}
-	return a.Value, wholeValue(a, arg)
+	a, err := sourceKey(f, arg, key, "the source assigns no such key", hint)
+	return a.Value, err
 }
 
 func lineList(lines []int) string {
@@ -314,9 +331,13 @@ file does not assign is unchanged. mk env undo <file> restores the file.`,
 				if err := existingFile(existed); err != nil {
 					return nil, nil, err
 				}
-				out, c, err := envfile.Parse(old).Unset(keys...)
+				out, c, err := envfile.ParseNamed(file, old).Unset(keys...)
 				changes = c
-				return out, keys, err
+				var full []string
+				for _, change := range c {
+					full = append(full, change.Key)
+				}
+				return out, full, err
 			})
 			if err != nil {
 				return err
@@ -361,6 +382,9 @@ file.`,
 			}
 			real, err := resolved(file)
 			if err != nil {
+				return err
+			}
+			if err := dotenvOnly(file, "split", "mk env list "+shellQuote(file)+" shows where the file stops being valid; mk env undo "+shellQuote(file)+" reverts a change mk env made"); err != nil {
 				return err
 			}
 			var change envfile.Change

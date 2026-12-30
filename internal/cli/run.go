@@ -69,7 +69,8 @@ without setting them; name each file it loads. It masks every way loaders
 read each value, and a URL's password, but leaves values shorter than 8
 bytes, and URLs that are only scheme://host:port, visible. With
 --mask-env, selectors are optional. mk reads the files once, before the
-command starts; a missing file stops it.
+command starts; a missing file stops it, and so does a YAML file that mk
+cannot read or that SOPS encrypted.
 
 mk returns the child's status or ends by the same signal. Its own failures
 use 125, 126, or 127. See mk help exit-codes.`,
@@ -188,7 +189,10 @@ func envMasks(cmd *cobra.Command, env *Env, files []string) ([][]byte, error) {
 		case err != nil:
 			return nil, withHint(&store.Error{Kind: kindIO, Message: "cannot read a --mask-env file"}, fileHint)
 		}
-		f := envfile.Parse(data)
+		f := envfile.ParseNamed(file, data)
+		if err := f.Readable(); err != nil {
+			return nil, withHint(fileError(err), "the command did not start, since mk could not mask what "+shellQuote(file)+" holds; mk env list shows what mk reads of it")
+		}
 		for _, p := range f.Problems() {
 			if p.Kind == envfile.Unterminated {
 				warn(cmd, env, fmt.Sprintf("%s has a quote at line %d that never closes or that loaders close on different lines", file, p.Line), "mk masks every loader's reading of it and of the lines after it; mk env list shows the line")

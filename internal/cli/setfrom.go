@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/Entwining/maskey/internal/activity"
-	"github.com/Entwining/maskey/internal/envfile"
 	"github.com/Entwining/maskey/internal/store"
 )
 
@@ -24,18 +23,18 @@ func fileValues(cmd *cobra.Command, refs []store.Ref) ([][]byte, error) {
 			return nil, err
 		}
 	}
-	f := envfile.Parse(src.data)
+	f, err := src.readable()
+	if err != nil {
+		return nil, err
+	}
 	values := make([][]byte, len(refs))
 	for i, ref := range refs {
 		if !cmd.Flags().Changed("key") {
 			key = ref.Name
 		}
-		a, ok := f.Lookup(key)
-		if !ok {
-			return nil, envError(store.KindNotFound, "the source assigns no key "+key,
-				"mk env list "+shellQuote(from)+" shows its keys; to store a whole file as one value, use mk set --stdin <namespace>/<NAME> < <file>")
-		}
-		if err := wholeValue(a, from); err != nil {
+		a, err := sourceKey(f, from, key, "the source assigns no key "+key,
+			"mk env list "+shellQuote(from)+" shows its keys; to store a whole file as one value, use mk set --stdin <namespace>/<NAME> < <file>")
+		if err != nil {
 			return nil, err
 		}
 		if err := store.ValidateValue(a.Value); err != nil {

@@ -16,6 +16,9 @@ var ErrNotEditable = errors.New("the file has an unclosed or ambiguous quote, or
 
 // Editable reports whether edits can tell the file's statements apart.
 func (f *File) Editable() error {
+	if f.yaml != nil {
+		return f.Readable()
+	}
 	for _, p := range f.problems {
 		if p.Kind == Unterminated || p.Kind == ConflictMarker {
 			return ErrNotEditable
@@ -129,6 +132,15 @@ func (f *File) Set(key string, value []byte) (out []byte, change Change, err err
 	if err := f.Editable(); err != nil {
 		return nil, Change{}, err
 	}
+	if f.yaml != nil {
+		return f.setYAML(key, value)
+	}
+	if len(f.assignments) == 0 && slices.ContainsFunc(f.problems, func(p Problem) bool { return p.Kind == NotAssignment }) {
+		return nil, Change{}, &Refused{
+			Message: "the file has lines and none is KEY=value, so mk does not take it for an env file",
+			Hint:    "mk env edits env files and YAML files named .yaml or .yml; edit a template or another format with its own tools",
+		}
+	}
 	text, _, err := Render(value)
 	if err != nil {
 		return nil, Change{}, err
@@ -172,6 +184,14 @@ func (f *File) Unset(keys ...string) (out []byte, changes []Change, err error) {
 	if err := f.Editable(); err != nil {
 		return nil, nil, err
 	}
+	if f.yaml != nil {
+		return f.unsetYAML(keys)
+	}
+	out, changes = f.without(keys)
+	return out, changes, nil
+}
+
+func (f *File) without(keys []string) (out []byte, changes []Change) {
 	var removed [][2]int
 	for _, key := range keys {
 		change := Change{Key: key, Action: Unchanged}
@@ -184,7 +204,7 @@ func (f *File) Unset(keys ...string) (out []byte, changes []Change, err error) {
 		changes = append(changes, change)
 	}
 	if len(removed) == 0 {
-		return f.src, changes, nil
+		return f.src, changes
 	}
 	slices.SortFunc(removed, func(a, b [2]int) int { return a[0] - b[0] })
 	pos := 0
@@ -194,7 +214,7 @@ func (f *File) Unset(keys ...string) (out []byte, changes []Change, err error) {
 			pos = r[1]
 		}
 	}
-	return append(out, f.src[pos:]...), changes, nil
+	return append(out, f.src[pos:]...), changes
 }
 
 // Split returns the file with an assignment of key that was glued onto the
