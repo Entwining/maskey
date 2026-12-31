@@ -17,25 +17,17 @@
       "matchManagers": ["github-actions", "custom.regex"],
       "matchPackageNames": ["!actions/attest", "!actions/create-github-app-token"],
       "matchUpdateTypes": ["major"],
-      "groupName": "CI major updates",
       "automerge": true
-    },
-    {
-      "description": "A golangci-lint, actionlint or zizmor release can report new issues; in a group of their own, a failure blocks only them.",
-      "matchPackageNames": ["golangci/golangci-lint", "github.com/rhysd/actionlint", "zizmorcore/zizmor-action"],
-      "groupName": "Linters"
     },
     {
       "description": "Renovate leaves the go directive alone by default. Bumping it keeps the toolchain that setup-go installs, and that builds the release, on current security fixes.",
       "matchDepNames": ["go"],
       "matchDepTypes": ["golang"],
-      "rangeStrategy": "bump",
-      "groupName": "Go"
+      "rangeStrategy": "bump"
     },
     {
-      "description": "MyGo builds the window and the app bundle, which no check renders, and a 0.x minor can change its UI API. Upgrading it follows .agents/skills/mygo-maintenance, so it waits for review on its own.",
+      "description": "CI does not render the window. Review each MyGo upgrade with .agents/skills/mygo-maintenance because a 0.x minor can change the UI API.",
       "matchPackageNames": ["github.com/egoist/mygo"],
-      "groupName": null,
       "automerge": false
     }
   ]
