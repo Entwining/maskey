@@ -55,7 +55,7 @@ jobs:
         run: |
           test -n "$MYGO_UPDATER_PRIVATE_KEY"
           go tool mygo build -skip-dmg
-          if strings build/darwin-arm64/Maskey.app/Contents/MacOS/Maskey | grep -q plugins/automation; then
+          if strings build/darwin-arm64/Maskey.app/Contents/MacOS/Maskey | grep -F plugins/automation > /dev/null; then
             echo "::error::the automation plugin is linked"
             exit 1
           fi

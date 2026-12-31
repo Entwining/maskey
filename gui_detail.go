@@ -196,7 +196,7 @@ func (g *gui) settingSwitch(c *ui.Context, id entryID, action writeAction, store
 		}
 		// The key keeps the switch's focus and animation while the spinner
 		// before it comes and goes.
-		lineRow(c).Key(key).Children(func() {
+		lineRow(c.Key(key)).Children(func() {
 			if ui.Switch(c.Key(key), &on).Disabled(g.write != nil).Description(caption).Changed() {
 				g.changeSetting(id, action, on)
 			}
