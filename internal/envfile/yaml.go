@@ -9,11 +9,10 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 )
 
 const (
@@ -76,16 +75,13 @@ func (f *File) problem(line int, kind ProblemKind) *File {
 	return f
 }
 
-var errorPrefix = regexp.MustCompile(`^yaml: (?:unmarshal errors:\n  )?line (\d+): `)
-
 // errorLine is all that is kept of a parser's error, whose text can quote the
 // file.
 func errorLine(err error) int {
-	n := 0
-	if m := errorPrefix.FindStringSubmatch(err.Error()); m != nil {
-		n, _ = strconv.Atoi(m[1])
+	if e, ok := errors.AsType[*yaml.LoadError](err); ok {
+		return e.Mark.Line
 	}
-	return n
+	return 0
 }
 
 // keys adds an assignment for each key of the mapping n, and of those inside
