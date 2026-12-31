@@ -4,8 +4,7 @@ on:
   pull_request:
   # publish.yml releases only a commit that passed here, after it runs the macOS tests on it.
   merge_group:
-  # The queue already checked this commit. This run only saves the Go caches,
-  # keyed by go.mod, where every pull request and queue run can restore them.
+  # The queue already checked this commit. Warm GitHub's Go caches when go.mod changes.
   push:
     branches: [main]
     paths: [go.mod]
@@ -102,13 +101,17 @@ jobs:
   test:
     needs: changes
     if: needs.changes.outputs.code == 'true' && github.event_name != 'merge_group'
-    runs-on: macos-26
+    runs-on: >-
+      ${{ vars.GROUNDBOX_MACOS == 'true' && github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          'groundbox-macos-6vcpu' || 'macos-26' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Read the Go version
+        if: runner.environment == 'github-hosted'
         id: go-version
         shell: bash
         run: |
@@ -116,6 +119,7 @@ jobs:
           version=$(GOTOOLCHAIN=local "${go_bins[0]}" mod edit -json | jq -er '.Go')
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6.1.0
+        if: steps.go-version.outputs.version != ''
         with:
           path: ${{ runner.tool_cache }}/go/${{ steps.go-version.outputs.version }}
           key: go-sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.go-version.outputs.version }}
