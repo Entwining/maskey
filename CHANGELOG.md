@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.18
+
+- `mk set` now accepts `ssh-mldsa44-ed25519` private keys. `mk run` can use them through its SSH agent for SSH authentication and Git signing with OpenSSH 10.6 or later.
+
 ## 0.0.17
 
 - An entry can ask before use. Turn on the Ask before use switch in an entry's details, and each time a program uses the entry through `mk run`, `mk get`, `mk env set --entry`, or `mk set --from`, a Maskey window shows which program asks, the `mk` command it ran, and the folder it ran in. The command goes ahead only after you authenticate in that window with Touch ID or Apple Watch, or with your login password in macOS's dialog, and the answer covers that one command. Tick "Allow this again for the next 10 minutes" there to let the same programs run the same command from the same folder for 10 minutes without another window. A use you deny, or do not answer within two minutes, fails with `cancelled`. Showing, copying, or editing the value in the window asks nothing.
